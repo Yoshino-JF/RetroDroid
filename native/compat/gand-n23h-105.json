@@ -1,0 +1,47 @@
+{
+  "package": "com.gameloft.android.GAND.GloftN23H",
+  "version": "1.0.5",
+  "apkSha256": "0D96968EE6F7C55F21CAD99CE2DDF5161BCDE58A723243513ACD71B5C1F69188",
+  "data": "/sdcard/gameloft/games/GloftN23H/",
+  "dexCallbacks": ["GLGame.getVersion()[B"],
+  "activityGetter": {"class":"GLGame","method":"da","field":"a"},
+  "surfaceModes": {
+    "stereo":"GLGame.enableS3D",
+    "mono":"GLGame.disableS3D",
+    "setter":"GameGLSurfaceView.setEnable3DSufaceView"
+  },
+  "movieComparison": {
+    "request": "GLGame.PlayGLVideo()V",
+    "completion": "GLGame nativeSetOnVideoCompletion ()V",
+    "entry": "GLVideo.mp4",
+    "sourceRoot": "GloftN2HP",
+    "sourceSha256": "1C375372357CC7CC46536E55E5A3507CCE7590B597A58E7412BDEE548A40E243"
+  },
+  "rawCallbacks": [
+    {"method":"GLGame.db()[B","id":"0x7f040002","entry":"res/raw/igli.bin"}
+  ],
+  "modules": [
+    "libnova2.so"
+  ],
+  "surface": [
+    "GameRenderer nativeInit (III)V 800 480 0"
+  ],
+  "resize": [
+    "GameRenderer nativeResize (II)V 800 480"
+  ],
+  "frame": [
+    "GameRenderer nativeRender ()V"
+  ],
+  "dimensions": [
+    800,
+    480
+  ],
+  "calls": [
+    "GLUtils/Device nativeInit ()V",
+    "GLResLoader nativeInit ()V",
+    "GLMediaPlayer nativeGetTotalSounds ()I",
+    "GLMediaPlayer nativeGetTotalSoundsOfSameInstance ()I",
+    "GLMediaPlayer nativeInit ()V",
+    "GLGame nativeInit ()V"
+  ]
+}

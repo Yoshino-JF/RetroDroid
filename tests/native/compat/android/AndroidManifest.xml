@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="local.rd.armcheck">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="24"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <application android:allowBackup="false" android:extractNativeLibs="false" android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <receiver android:name=".Boot" android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+            </intent-filter>
+        </receiver>
+        <activity android:name=".Check" android:exported="false"/>
+    </application>
+</manifest>

@@ -1,0 +1,16 @@
+.tools/
+out/
+input/
+.serena/
+*.jks
+*.keystore
+*.p12
+*.pem
+*.apk
+*.idsig
+__pycache__/
+*.pyc
+.env
+.env.*
+art/
+archives/
