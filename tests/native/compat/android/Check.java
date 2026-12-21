@@ -19,7 +19,9 @@ public final class Check extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         note(this, "CREATE");
-        System.loadLibrary("rdcheck");
+        // The lab preloads an APK without PackageInstaller's native library
+        // directory. Load this uncompressed, aligned library from our own APK.
+        System.load(getApplicationInfo().sourceDir + "!/lib/armeabi-v7a/librdcheck.so");
         final int value = color();
         if (android.os.Process.is64Bit() || value != 0xff19a582) throw new AssertionError("ARM32 JNI");
         note(this, "JNI32");

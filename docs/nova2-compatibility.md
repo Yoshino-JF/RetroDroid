@@ -4,6 +4,16 @@
 
 **两个 GAND 1.0.5 社区版在同一桌面构建中均到达 GLGame.dc()[B。EVO 使用受限的跨版本资源对照后读回 50 至 51 帧纯黑，另一版使用自身缓存读回 52 帧纯黑。尚无可辨识游戏画面或菜单。** 用户优先使用现有社区包定位通用兼容性问题，无需等待其他 APK。
 
+## 第十七轮复查（2026-12-21）
+
+**Android 7.0 ARM32 桌面来宾已运行自有 Activity 和 JNI 测试。** [构建与核验](../tests/native/compat/android/README.md) 以及本机目录 `out/android-lab-c1a1002eadae400697fdd0b49f2bc478`。本轮没有在来宾安装游戏，也没有更改原有 WebAssembly 探测器。两版游戏的最新实测仍见第十六轮。
+
+- Windows Emulator 37.3.10 的默认启动器拒绝纯 ARM，boot1.log 退出 1。API 24 ARM64 r09 的 build.prop 中 32 位 ABI 列表为空。直接使用同一个官方包提供的 qemu-system-armel-headless.exe 和 API 24 armeabi-v7a r05 启动成功。boot13.log 有 zygote32、用户网络 restrict=on、找到 0 个 adb 程序以及开机动画结束记录。未使用手机。串口控制台受 SELinux 限制，改从离线磁盘副本读测试结果。
+- 首次扫描的自有应用尚未启动，未收到开机广播。仅在临时副本为自有应用预置已打开状态。第一次实际调用进入 BOOT、CREATE，System.loadLibrary 没有找到库，校验器退出 1。直接添加目录又遇到缺少 SELinux 标签的拒绝，见 boot12.log。保持强制模式，改为在自有程序中用系统链接器直接加载本 APK 里未压缩、已对齐的 armeabi-v7a 库。
+- `fixture13.img` 启动前确认没有 result.txt。停机后合并独立副本，`result-13.img` 通过文件系统恢复，验证器读回 BOOT → CREATE → JNI32 → RESUME → DRAW 480x800，退出 0。未启动 Activity 之前的数据和不完整日志均不能作为通过依据。限时约 112 秒后工具结束模拟器，进程退出 -1。这段时间包含等待，不是启动耗时。测试机使用 SwiftShader，boot13.err 有 GLES 同步错误，尚未验证最终像素、输入、声音、帧率或实际 GPU。仅运行了一次成功的自有测试，未验证游戏冷启动。
+
+**下一步**。先用自有程序检查显示输出与交互，验证来宾网络、控制端口和宿主数据隔离的边界，再决定能否接入已经审查的 ARM32 依赖。不要在这个测试环境直接运行附带额外注入组件的 N2HP，也不要把启动预置或库路径修改套在游戏上。现有测试可作为兼容性对照，不能代替最终 ARM64 直接转译路径的性能测试。
+
 ## 第十六轮复查（2026-12-21）
 
 两个社区 APK 在相同的 [桌面探测器](../native/compat/README.md#社区版初始化测试) 中，均通过原始 DEX 执行 `GLGame.da()Landroid/app/Activity;`，日志均出现 `borrowed=live identity=exact`。N2HP 直接读取，N23H 还执行了非空分支。两者都取回了桌面调度器借出的同一个 JNI 对象。此前直接返回该对象与本轮执行查询的结果一致。尚未验证其他对象字段或 Android 系统服务，仍没有授权结果、可见菜单或原生性能数据。
