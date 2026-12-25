@@ -19,9 +19,23 @@ try {
     & "$llvm/clang.exe" -target arm64-apple-ios12.0 -ffreestanding -O2 -Wall -Wextra -Werror -c "$src/dependencies.m" -o "$out/meta.o"
     & "$llvm/ld.lld.exe" -flavor darwin -arch arm64 -platform_version ios 12.0 12.0 -undefined dynamic_lookup -e _main -o "$out/meta" "$out/meta.o"
     python "$src/pack_fixture.py" $out
+    & "$llvm/clang.exe" -target arm64-apple-ios12.0 -ffreestanding -fno-stack-protector -fno-vectorize -fno-slp-vectorize -O2 -Wall -Wextra -Werror -Inative/ios -c "$src/apple_draw.c" -o "$out/apple_draw.o"
+    python "$src/link_draw.py" $out $llvm
+    # A/B reference only. The native control is never added to the APK.
+    $control=(New-Item -Type Directory "$out/control").FullName
+    & "$llvm/clang.exe" --target=aarch64-linux-android29 -ffreestanding -fno-stack-protector -fno-vectorize -fno-slp-vectorize -fPIC -O2 -Wall -Wextra -Werror -Inative/ios -c "$src/apple_draw.c" -o "$control/native.o"
+    & "$llvm/llvm-objcopy.exe" --dump-section ".text=$control/draw.bin" "$control/native.o" "$control/inspection.o"
+    & "$llvm/llvm-objdump.exe" -r "$control/native.o" | Set-Content -Encoding ascii "$control/relocations.txt"
+    & "$llvm/clang.exe" --target=aarch64-linux-android29 -shared -s "$control/native.o" -lGLESv2 '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' -o "$control/native.so"
+    & "$llvm/llvm-objdump.exe" --no-show-raw-insn -d "$control/native.so" | Set-Content -Encoding ascii "$control/elf-disassembly.txt"
     $abi=(New-Item -Type Directory "$out/lib/arm64-v8a").FullName
+    $syslib="$llvm/../sysroot/usr/lib/aarch64-linux-android/29"
+    foreach($version in 2,3){
+        & "$llvm/llvm-nm.exe" -D --defined-only "$syslib/libGLESv$version.so" | Set-Content -Encoding ascii "$out/gles$version.txt"
+    }
     $so="$abi/librdprobe.so"
-    & "$llvm/clang.exe" --target=aarch64-linux-android29 -std=c11 -Wall -Wextra -Werror -Oz -fPIC -shared -s -fvisibility=hidden -Inative/ios "-Wa,-I,$out" "$src/host.c" "$src/probe.S" -lGLESv2 '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' '-Wl,-soname,librdprobe.so' -o $so
+    & "$llvm/clang.exe" --target=aarch64-linux-android29 -std=c11 -Wall -Wextra -Werror -Oz -fPIC -shared -s -fvisibility=hidden -Inative/ios "-Wa,-I,$out" "$src/host.c" "$src/probe.S" "$out/apple_draw.S" -lGLESv2 '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' '-Wl,-soname,librdprobe.so' -o $so
+    & "$llvm/llvm-objdump.exe" --no-show-raw-insn -d $so | Set-Content -Encoding ascii "$out/elf-disassembly.txt"
     $segments=@((& "$llvm/llvm-readelf.exe" -l --wide $so) -match '^\s*LOAD\s')
     if(!$segments.Count -or ($segments -notmatch '\s0x4000\s*$') -or ($segments -match 'RWE')){throw 'Invalid ELF segments'}
     & "$llvm/llvm-nm.exe" -D --defined-only $so

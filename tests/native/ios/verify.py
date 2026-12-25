@@ -7,7 +7,10 @@ from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_PROT_READ, UC_PROT_EXEC, 
 from unicorn.arm64_const import (UC_ARM64_REG_X0, UC_ARM64_REG_X1, UC_ARM64_REG_SP,
                                  UC_ARM64_REG_PC, UC_ARM64_REG_LR, UC_ARM64_REG_X18)
 from pack_fixture import fixture_text, inventory, read_image, require
-from inspect_image import summary
+from inspect_image import summary, stream_summary, scan_ipa, compare_gles, exports
+from io import BytesIO
+from verify_draw import DrawProof
+from link_draw import CALLS
 
 
 def rejects(f, data):
@@ -19,7 +22,16 @@ def rejects(f, data):
 
 
 def test_format(directory):
+    names=Path(__file__).with_name('ib2-gles.txt').read_text(encoding='ascii').splitlines()
+    match=compare_gles(names,exports(directory/'gles2.txt'),exports(directory/'gles3.txt'))
+    require(len(set(names))==77 and len(match['same_name'])==70 and
+            len(match['query_core_candidates'])==5 and match['requires_adapter']==[
+            'glRenderbufferStorageMultisampleAPPLE','glResolveMultisampleFramebufferAPPLE'],
+            'recheck GLES name matches for this NDK')
+    require(set(CALLS)<=set(match['same_name']),'draw fixture imports')
+    print('PASS NDK API 29: 70/77 GLES2 names, 5 GLES3 candidates, 2 Apple-only names')
     image = read_image(directory/'test.ipa')
+    require(scan_ipa(directory/'test.ipa') == summary(image), 'IPA streaming mismatch')
     m = inventory(image)
     for n in (0, 31, 32, m['command_end']-1, len(image)-1):
         rejects(fixture_text, image[:n])
@@ -41,6 +53,11 @@ def test_format(directory):
     print('PASS 14 format, truncation, unsupported dependency and ambiguous bundle cases')
     objc=(directory/'meta').read_bytes()
     report=summary(objc)
+    require(report['gles_names']==['glViewport'],'import name')
+    audit=compare_gles(['glViewport','glBeginQueryEXT','glResolveMultisampleFramebufferAPPLE'],
+                       {'glViewport'},{'glBeginQuery'})
+    require(audit==dict(same_name=['glViewport'],query_core_candidates={'glBeginQueryEXT':'glBeginQuery'},
+                        requires_adapter=['glResolveMultisampleFramebufferAPPLE']),'GLES name audit')
     require(report['import_groups']==dict.fromkeys(
         ('UIKit','Objective-C','GLES','Foundation/CF','dyld'),1) and
         report['selector_slots']==1 and report['dynamic_fixups'],'import groups')
@@ -52,8 +69,22 @@ def test_format(directory):
         header=struct.pack('>II',magic,1)+struct.pack(fmt,*values)
         fat=header.ljust(16384,b'\0')+objc
         require(summary(fat)==report,'universal slice mismatch')
+        require(stream_summary(BytesIO(fat),len(fat))==report,'streamed universal report')
         rejects(summary,fat[:-1])
     print('PASS Objective-C metadata, five import groups, two universal formats, closed entry declined')
+    # Force a second ARM64 slice behind an ARMv7 region, with a final CRC-checked tail.
+    offset=2*1024*1024
+    head=struct.pack('>12I',0xcafebabe,2,12,9,16384,offset-16384,14,
+                     0x100000c,0,offset,len(objc),14)
+    universal=head.ljust(offset,b'\0')+objc+bytes(310000)
+    with zipfile.ZipFile(directory/'fat.ipa','x',zipfile.ZIP_DEFLATED) as bundle:
+        with zipfile.ZipFile(directory/'test.ipa') as sample:
+            plist='Payload/Probe.app/Info.plist'
+            bundle.writestr(plist,sample.read(plist))
+        bundle.writestr('Payload/Probe.app/DisplayProbe',universal)
+    require(scan_ipa(directory/'fat.ipa')==report,'deflated multi-slice stream')
+    rejects(lambda blob:stream_summary(BytesIO(blob),len(universal)),universal[:-1])
+    print('PASS IPA single-pass inventory, late ARM64 slice, short tail and GLES name audit')
     return fixture_text(image)
 
 
@@ -108,6 +139,12 @@ def emulate(text, base, w, h, x, y, abi=1):
     return received
 
 
+def elf_loads(so):
+    phoff = struct.unpack_from('<Q',so,32)[0]
+    stride, count = struct.unpack_from('<HH',so,54)
+    return [struct.unpack_from('<II4Q',so,phoff+i*stride) for i in range(count)]
+
+
 def check_package(directory, apk):
     code=test_format(directory)
     lib='lib/arm64-v8a/librdprobe.so'
@@ -120,23 +157,35 @@ def check_package(directory, apk):
     start=so.index(code)
     require(start%4==0, 'guest alignment')
     text=so[start:start+len(code)]
-    phoff = struct.unpack_from('<Q',so,32)[0]
-    stride, count = struct.unpack_from('<HH',so,54)
-    loads = [struct.unpack_from('<II4Q',so,phoff+i*stride) for i in range(count)]
+    loads = elf_loads(so)
     addresses = [va+start-off for kind,flags,off,va,_,size in loads
                  if kind==1 and flags==5 and off<=start and start+len(code)<=off+size]
     require(len(addresses)==1,'guest outside ELF read-execute segment')
+    proof=DrawProof(directory,so,loads)
+    native=(directory/'control/native.so').read_bytes()
+    control=DrawProof(directory/'control',native,elf_loads(native),control=True)
     draws=bytearray()
     for base in (0x100004000,0x70000000+addresses[0]):
         for w,h in [(128,128),(854,480),(1920,1080),(2624,1280),(1280,2624),(16384,16384)]:
             for x,y in [(0,0),(w//2,h//2),(w-1,h-1),(w//4,3*h//4)]:
                 rects=emulate(text,base,w,h,x,y)
+                reference=control.run(rects,h)
+                rects=proof.run(rects,h)
+                require(rects==reference,'NDK output mismatch')
                 if base!=0x100004000 and max(w,h)<=2624:
                     draws.extend(struct.pack('<3I',w,h,len(rects)))
                     for rect in rects:
                         draws.extend(struct.pack('<5I',*rect))
         for case in [(0,720,0,0),(1280,720,1280,719),(1280,720,0,0,2),(16385,720,0,0)]:
             emulate(text,base,*case)
+    proof.run([(1,2,3,4,0x123456)],128,error=0x0505)
+    control.run([(1,2,3,4,0x123456)],128,error=0x0505)
+    require(len(proof.counts)==len(control.counts)==48 and min(proof.counts+control.counts)>0,
+            'instruction counts')
+    for route,version in [('iOS',proof),('NDK',control)]:
+        print(f'PASS {route} draw instructions: {sum(version.counts)} total; '
+              f'{min(version.counts)}..{max(version.counts)} per frame, excluding GLES')
+    print(f'PASS {proof.frames} arm64 draws, {proof.total} GLES calls, error propagation')
     (directory/'frames.bin').write_bytes(draws)
     print(f'PASS APK exact code match, {len(text)} bytes guest, {len(so)} bytes library')
     print('PASS AArch64 48 frames x 36 rects, 8 rejected calls, 2 bases')
