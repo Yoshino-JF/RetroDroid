@@ -153,7 +153,30 @@ fn storage_cases() {
         let mut first=mount(&one,&user).unwrap();
         assert_eq!(first.restored(),2);
         assert_eq!(first.save_load("app/slot").unwrap(),b"next");
-        drop(first);
+        let launch=|mounted:Mounted| {
+            let mut rt=Direct::load(&lib,one.clone(),Box::new(mounted),jit).unwrap();
+            rt.emu.run_init_array().unwrap();
+            rt.begin_frame();
+            rt
+        };
+        let run=|rt:&mut Direct,export:&str| {
+            let line=rt.emu.call_export(export,&[]).unwrap();
+            assert_eq!(line,0,"{name} jit={jit} {export} at posix_probe.c:{line}");
+        };
+        let mut rt=launch(first);
+        run(&mut rt,"mount_replace");
+        for _ in 0..2 {assert!(rt.checkpoint().unwrap_err().contains("save too large"));}
+        run(&mut rt,"mount_reduce");
+        rt.checkpoint().unwrap();
+        rt.checkpoint().unwrap();
+        drop(rt);
+        let mut committed=mount(&one,&user).unwrap();
+        assert_eq!(committed.restored(),3);
+        assert_eq!(committed.save_load("app/slot").unwrap(),b"ABC\0D");
+        let mut cold=launch(committed);
+        run(&mut cold,"mount_cold");
+        drop(cold);
+        println!("PASS storage {name} jit={jit} rejected twice, retry, cold guest replacement and binary append");
         println!("PASS storage {name} jit={jit} read-only ranges, open-file checkpoint, profiles and writer lock");
     }
     assert_eq!(fs::read(&payload).unwrap(),bytes);

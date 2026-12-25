@@ -7,6 +7,8 @@ use std::{
 };
 #[path="profile.rs"]
 mod profile;
+#[cfg(any(compat_probe,compat_test))]
+pub(crate) use profile::ProbeSaves;
 #[path="amz.rs"]
 pub mod amz;
 
@@ -151,14 +153,22 @@ pub struct Mounted {
     fault:Option<String>,
 }
 
+#[cfg(art_loader)]
+pub(crate) use profile::Profile;
+
+pub(crate) fn open_profile(roots:&Roots,parent:&Path,user:&str)->Result<(profile::Profile,File),String>{
+    let package=roots.app.trim_start_matches("/data/data/").trim_end_matches('/');
+    let path=directory(parent,package,user).map_err(|e|e.to_string())?;
+    let lock=OpenOptions::new().create(true).truncate(false).read(true).write(true)
+        .open(path.join("writer.lock")).map_err(|e|e.to_string())?;
+    lock.try_lock().map_err(|e|format!("profile lock: {e}"))?;
+    let saves=profile::Profile::open(Some(path)).map_err(|e|e.to_string())?;
+    Ok((saves,lock))
+}
+
 impl Mounted {
     pub fn open(roots:&Roots,assets:impl Into<Assets>,parent:&Path,user:&str,services:Box<dyn Platform>)->Result<Self,String>{
-        let package=roots.app.trim_start_matches("/data/data/").trim_end_matches('/');
-        let path=directory(parent,package,user).map_err(|e|e.to_string())?;
-        let lock=OpenOptions::new().create(true).truncate(false).read(true).write(true)
-            .open(path.join("writer.lock")).map_err(|e|e.to_string())?;
-        lock.try_lock().map_err(|e|format!("profile lock: {e}"))?;
-        let saves=profile::Profile::open(Some(path)).map_err(|e|e.to_string())?;
+        let (saves,lock)=open_profile(roots,parent,user)?;
         Ok(Self{roots:roots.clone(),assets:assets.into(),saves,_lock:lock,services,fault:None})
     }
     pub fn recovered(&self)->bool {self.saves.recovered}
@@ -192,9 +202,15 @@ impl Platform for Mounted {
     fn net(&mut self,op:u32,args:&[u32;6],memory:&mut Memory)->i32{self.services.net(op,args,memory)}
     fn log(&mut self,msg:&str){self.services.log(msg)}
     fn now_ms(&mut self)->f64{self.services.now_ms()}
+    #[cfg(any(compat_probe,compat_test))]
+    fn advance_idle(&mut self,deadline_ms:f64){self.services.advance_idle(deadline_ms)}
     fn wall_time(&mut self)->f64{self.services.wall_time()}
     fn gl(&mut self,mem:&mut Memory,id:u32,args:&[u32])->u32{self.services.gl(mem,id,args)}
     fn java_call(&mut self,class:&str,name:&str,sig:&str,args:&[JValue])->JValue{
         self.services.java_call(class,name,sig,args)
+    }
+    #[cfg(compat_probe)]
+    fn java_invoke(&mut self,receiver:Option<u32>,class:&str,name:&str,sig:&str,args:&[JValue])->JValue{
+        self.services.java_invoke(receiver,class,name,sig,args)
     }
 }

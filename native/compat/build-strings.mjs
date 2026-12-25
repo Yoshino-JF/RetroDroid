@@ -56,7 +56,8 @@ function surfaceFields(blocks){
     for(const block of blocks){
         const at=block.indexOf('.onSurfaceCreated:(Ljavax/microedition/khronos/opengles/GL10;Ljavax/microedition/khronos/egl/EGLConfig;)V\n');
         if(at<0)continue;
-        const ops=block.slice(at).split('\n').slice(1,45).map(s=>s.split('|')[1]?.replace(/^[\da-f]+: /,'').split(' // ')[0]);
+        const rows=block.slice(at).split('\n').slice(1,45);
+        const ops=rows.map(s=>s.split('|')[1]?.replace(/^[\da-f]+: /,'').split(' // ')[0]);
         if(!/^const\/16 v0, #int 7939$/.test(ops[0])||
            !/^invoke-interface \{v\d+, v0\}, Ljavax\/microedition\/khronos\/opengles\/GL10;\.glGetString:\(I\)Ljava\/lang\/String;$/.test(ops[1])||
            ops[2]!=='move-result-object v0')continue;
@@ -66,11 +67,14 @@ function surfaceFields(blocks){
               ops[i+2]==='move-result v1')i+=3;
         const value=/^const-string v0, "([\w.-]+)"$/.exec(ops[i]);
         const key=/^sput-object v0, (L[\w/$]+;\.\w+:Ljava\/lang\/String;)$/.exec(ops[i+1]);
-        if(value&&key)fields.set(key[1],fields.has(key[1])?null:value[1]);
+        if(value&&key){
+            const offset=Number.parseInt(/^([\da-f]+):/.exec(rows[i])?.[1],16);
+            fields.set(key[1],fields.has(key[1])?null:{value:value[1],offset});
+        }
     }
     return fields;
 }
-export function buildStrings(dex,surface=false){
+export function buildStrings(dex,surface=false,sites=null){
     const found=new Map();
     const blocks=dex.split(/(?=^ +#\d+ +: \(in L)/m);
     const fields=surface?surfaceFields(blocks):new Map();
@@ -87,7 +91,12 @@ export function buildStrings(dex,surface=false){
         if(code.length===4&&code[1]==='invoke-virtual {v0}, Ljava/lang/String;.getBytes:()[B'&&
            code[2]==='move-result-object v0'&&code[3]==='return-object v0'){
             const key=/^sget-object v0, (L[\w/$]+;\.\w+:Ljava\/lang\/String;)$/.exec(code[0]);
-            if(key&&fields.get(key[1]))found.set(head[1].replaceAll('.','/')+'.'+head[2]+'()[B',Buffer.from(fields.get(key[1])));
+            const assignment=key&&fields.get(key[1]);
+            if(assignment){
+                const method=head[1].replaceAll('.','/')+'.'+head[2]+'()[B';
+                found.set(method,Buffer.from(assignment.value));
+                if(Number.isSafeInteger(assignment.offset))sites?.set(method,assignment.offset);
+            }
         }
         const bytes=getter(code);
         if(bytes)found.set(head[1].replaceAll('.','/')+'.'+head[2]+'()[B',bytes);

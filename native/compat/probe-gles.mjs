@@ -78,13 +78,26 @@ export function openGL(exe,width,height){
             }
             return rgba;
         },
+        deleteObjects(kind,count,bytes){
+            if(!Number.isInteger(kind)||kind<0||kind>3)throw Error('unknown deletion object type');
+            const signed=count|0;
+            if(!Number.isInteger(count)||count<0||count>0xffffffff||signed>4096||
+               (signed>0?!(bytes instanceof Uint8Array)||bytes.length!==signed*4:bytes!==null))
+                throw Error('invalid object name array');
+            const reply=exchange(57,[count,bytes?.length??0,kind],bytes);
+            if(reply.length!==4)throw Error('invalid object deletion reply');
+            return reply.readUInt32LE();
+        },
         texture(op,words,bytes){
-            if((op!==54 && op!==55)||!(words instanceof Uint8Array)||words.length!==32 ||
-               !(bytes instanceof Uint8Array)||bytes.length>(16<<20))throw Error('invalid texture request');
+            const copy=op===89 || op===90;
+            if((!copy && op!==54 && op!==55)||!(words instanceof Uint8Array)||words.length!==32 ||
+               !(bytes instanceof Uint8Array)||bytes.length>(16<<20)||(copy && bytes.length))
+                throw Error('invalid texture request');
             const header=Buffer.from(words.buffer,words.byteOffset,32);
-            const k=op===55?16:12;
+            const k=op===90?24:op===89?20:op===55?16:12;
             const width=header.readUInt32LE(k),height=header.readUInt32LE(k+4);
-            if(width>4096||height>4096||width*height*4>budget)throw Error('texture limit');
+            if(width>4096||height>4096||width*height*4>budget||
+               (copy && width*height*4>(16<<20)))throw Error('texture limit');
             budget-=width*height*4;
             const reply=exchange(op,[bytes.length],Buffer.concat([words,bytes]));
             if(reply.length!==4)throw Error('invalid texture reply');
@@ -106,11 +119,30 @@ export function openGL(exe,width,height){
         },
         query(op,name,...rest){
             const args=[name,...rest];
-            if(!Number.isInteger(op)||!((op>=1&&op<=8)||(op>=10&&op<=49))||
+            if(!Number.isInteger(op)||!((op>=1&&op<=8)||(op>=10&&op<=49)||op===58||op===59)||
                (op>=5&&op<=8&&(name===0||name>4096))||
                args.length>4 || (op<10 && name>65535) ||
                !args.every(v=>Number.isInteger(v)&&v>=0&&v<=0xffffffff))
                 throw Error('invalid GLES request');
+            // Zero-length packets are not valid on the pipe. An empty GL
+            // format list, however, is valid and writes no destination words.
+            if((op===2 || op===3) && (name===0x8df8 || name===0x86a3)){
+                const count=exchange(2,[name===0x8df8?0x8df9:0x86a2]);
+                if(count.length!==4)throw Error('bad format count');
+                if(count.readUInt32LE()===0)return Buffer.alloc(0);
+            }
+            if(op===59){
+                const [x,y,w,h]=args;
+                const n=4*w*h;
+                if(args.length!==4 || !w || !h || w>4096 || h>4096 ||
+                   (x|0)+w>0x7fffffff || (y|0)+h>0x7fffffff || n>limit-4 || n>budget)
+                    throw Error('invalid pixel readback');
+                budget-=n;
+                const packet=exchange(op,args);
+                if(packet.length<4 || packet.length!==(packet.readUInt32LE()?4:n+4))
+                    throw Error('bad pixel readback reply');
+                return packet;
+            }
             return exchange(op,args);
         },
         close(){worker.postMessage(null);}

@@ -136,7 +136,7 @@ fn code(lib: &LoadedLib, address: u32) -> bool {
 }
 
 impl Linked {
-    #[cfg(compat_probe)]
+    #[cfg(any(compat_probe,art_loader))]
     pub(crate) fn activity_object(&mut self,class:&str)->u32{
         self.hle.jni.new_obj(crate::hle::jni::JObj::Other(class.into()))
     }
@@ -245,6 +245,17 @@ fn open(e:&mut Emu) -> Flow {
         e.modules.handles[i]=e.modules.handles[i].checked_add(1)?;
         Some(HANDLE+i as u32)
     });
+    #[cfg(compat_probe)]
+    if value.is_none(){
+        let class=match name.as_str(){
+            "libEGL.so"|"libGLESv1_CM.so"|"libGLESv2.so"=>"graphics",
+            "libOpenSLES.so"=>"audio",
+            ""=>"empty",
+            n if SYSTEM.contains(&n)=>"system",
+            _=>"other",
+        };
+        crate::probe::loader_miss(false,class)
+    }
     result(e,value,0)
 }
 fn symbol(e:&mut Emu) -> Flow {
@@ -253,6 +264,8 @@ fn symbol(e:&mut Emu) -> Flow {
         std::iter::once(&i).chain(&e.modules.scopes[i])
             .find_map(|&j| image(e,j).exports.get(&name).copied())
     });
+    #[cfg(compat_probe)]
+    if value.is_none(){crate::probe::loader_miss(true,"symbol")}
     result(e,value,0)
 }
 fn close(e:&mut Emu) -> Flow {
@@ -320,7 +333,7 @@ pub(crate) fn jni_version(v:u32) -> bool {
     matches!(v,0x00010001|0x00010002|0x00010004|0x00010006)
 }
 #[derive(PartialEq)]
-enum Phase { Linked, Ready, Failed, Stopped }
+enum Phase { Linked, Ready, SavingShutdown, Failed, Stopped }
 
 pub struct Runtime {
     emu: Emu,
@@ -329,6 +342,79 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// Use only when the backend actually loses its GL object namespace.
+    pub fn discard_buffer_mappings(&mut self) -> usize {
+        crate::hle::gl::discard_buffer_mappings(&mut self.emu)
+    }
+
+    #[cfg(compat_probe)]
+    fn worker_states(&self)->[usize;4] {
+        use crate::hle::thread::TState;
+        let mut states=[0usize;4];
+        for t in self.emu.hle.threads.list.iter().skip(1) {
+            states[match t.state {
+                TState::Ready=>0,TState::Sleeping(_)=>1,TState::Done=>3,_=>2,
+            }]+=1;
+        }
+        states
+    }
+
+    #[cfg(compat_probe)]
+    pub(crate) fn worker_checkpoint(&self,activity:u32,stage:&str) {
+        let [ready,sleeping,waiting,done]=self.worker_states();
+        crate::probe::emit(&format!("worker checkpoint activity={activity} stage={stage} ready={ready} sleeping={sleeping} waiting={waiting} done={done} switches={}",self.emu.hle.threads.switches));
+    }
+
+    // Rendering can return before the cooperative scheduler runs a mixer.
+    // Give existing workers a bounded turn, on the same ARM owner thread.
+    #[cfg(art_loader)]
+    pub(crate) fn service_audio(&mut self)->Result<(),String> {
+        if self.phase!=Phase::Ready {return Err("worker service outside ready phase".into());}
+        if !self.emu.hle.jni.playing_audio(){return Ok(());}
+        let result=crate::hle::thread::run_background(&mut self.emu,120_000);
+        if result.is_err(){self.phase=Phase::Failed;}
+        result
+    }
+
+    // Optional desktop experiment. Only already-created guest threads run,
+    // on the existing interpreter, between completed foreground calls.
+    #[cfg(compat_probe)]
+    pub(crate) fn service_workers(&mut self,frame:usize,budget:u64)->Result<u64,String> {
+        use crate::hle::thread::run_background;
+        if self.phase!=Phase::Ready || budget>400_000 {return Err("invalid worker service request".into())}
+        let states=self.worker_states();
+        let start=self.emu.icount;
+        let switches=self.emu.hle.threads.switches;
+        let result=run_background(&mut self.emu,budget);
+        let used=self.emu.icount-start;
+        if frame==1 || frame%8==0 || result.is_err() || (frame<=4 && used>0) {
+            let [ready,sleeping,waiting,done]=states;
+            crate::probe::emit(&format!("workers frame={frame} ready={ready} sleeping={sleeping} waiting={waiting} done={done} switches={switches} idle_instructions={used} idle_switches={}",
+                self.emu.hle.threads.switches-switches));
+        }
+        if result.is_err() {self.phase=Phase::Failed;}
+        result.map(|()|used)
+    }
+
+    #[cfg(compat_probe)]
+    pub(crate) fn watch_heap_frame(&mut self,frame:u32,include_init:bool,include_next:bool) {
+        self.emu.mem.watch_frame(frame);
+        if include_init {self.emu.mem.watch_initialization();}
+        if include_next {self.emu.mem.watch_next_frame();}
+    }
+
+    #[cfg(compat_probe)]
+    pub(crate) fn report_direct_reads(&self) {
+        let now=crate::mem::Milestone::now();
+        crate::probe::field_window::report(Default::default(),now,&self.emu.hle.heap,None,0,Some(now.io.totals()));
+    }
+
+    #[cfg(compat_probe)]
+    pub(crate) fn mark_heap_epoch(&mut self,activity:u32,frame:u32) {
+        self.emu.hle.heap.mark_epoch(activity,frame);
+        self.emu.mem.write_epoch(frame);
+    }
+
     fn index(&self,name:&str) -> Result<usize,String> {
         self.emu.modules.names.iter().position(|s|s==name).ok_or_else(||format!("unknown library {name}"))
     }
@@ -343,24 +429,44 @@ impl Runtime {
             if !plan.contains(&i) {plan.push(i);}
         }
         self.phase=Phase::Failed;
+        #[cfg(compat_probe)]
+        crate::mem::mark_probe(|m|m.stage="constructors");
         for i in 0..self.emu.modules.names.len() {
               for (n,pc) in image(&self.emu,i).init_array.clone().into_iter().enumerate() {
                   self.emu.call(pc,&[]).map_err(|err|format!("{} constructor {n} at {pc:#x}: {err}",self.emu.modules.names[i]))?;
               }
         }
-        let vm=self.emu.hle.jni.vm;
+        #[cfg(compat_probe)]
+        crate::mem::mark_probe(|m|m.stage="jni-load");
         for i in plan {
-            if let Some(&pc)=image(&self.emu,i).exports.get("JNI_OnLoad") {
-                let version=self.emu.call(pc,&[vm,0]).map_err(|err|format!("{} JNI_OnLoad: {err}",self.emu.modules.names[i]))?;
-                if !jni_version(version) {
-                    // Only previously accepted JNI libraries receive OnUnload.
-                    // The rejected module still has initialized ELF state.
-                    self.teardown()?;
-                    return Err(format!("{} rejected JNI version 0x{version:x}",self.emu.modules.names[i]));
-                }
-            }
-            self.registered.push(i);
+            self.register_java_image(i)?;
         }
+        self.phase=Phase::Ready;
+        Ok(())
+    }
+
+    fn register_java_image(&mut self,i:usize) -> Result<(),String> {
+        if let Some(&pc)=image(&self.emu,i).exports.get("JNI_OnLoad") {
+            let vm=self.emu.hle.jni.vm;
+            let version=self.emu.call(pc,&[vm,0]).map_err(|err|format!("{} JNI_OnLoad: {err}",self.emu.modules.names[i]))?;
+            if !jni_version(version) {
+                // Only previously accepted JNI libraries receive OnUnload.
+                self.teardown()?;
+                return Err(format!("{} rejected JNI version 0x{version:x}",self.emu.modules.names[i]));
+            }
+        }
+        self.registered.push(i);
+        Ok(())
+    }
+
+    /// A subsequent System.loadLibrary for a previously linked ELF. Never
+    /// reopen a file, rerun constructors or accept an unreviewed module.
+    pub fn load_java_library(&mut self,name:&str) -> Result<(),String> {
+        if self.phase!=Phase::Ready {return Err("runtime not ready".into());}
+        let i=self.index(name)?;
+        if self.registered.contains(&i) {return Ok(());}
+        self.phase=Phase::Failed;
+        self.register_java_image(i)?;
         self.phase=Phase::Ready;
         Ok(())
     }
@@ -406,7 +512,7 @@ impl Runtime {
 
     // Test-only explicit static JNI exports. The host must check the descriptor
     // and owner against the DEX before writing the probe plan.
-    #[cfg(compat_probe)]
+    #[cfg(any(compat_probe,art_loader))]
     pub(crate) fn probe_static(&mut self,lib:&str,class:&str,method:&str,sig:&str,args:&[i32])
         -> Result<Option<i32>,String> {
         if !class.split('/').chain(std::iter::once(method)).all(|s| !s.is_empty() && s.bytes().all(|b|b.is_ascii_alphanumeric()))
@@ -420,14 +526,44 @@ impl Runtime {
         self.call(lib,&export,&words).map(|v|sig.ends_with('I').then_some(v as i32))
     }
 
+    // ARMv7 Android JNI passes scalar floats as softfp words. The adapter
+    // verifies the non-static declaration and retains one handle per receiver.
+    #[cfg(art_loader)]
+    pub(crate) fn probe_instance_int(&mut self,lib:&str,class:&str,method:&str,receiver:&mut Option<u32>)
+        -> Result<i32,String> {
+        if !class.split('/').chain(std::iter::once(method)).all(|s| !s.is_empty() && s.bytes().all(|b|b.is_ascii_alphanumeric())) {
+            return Err("unsupported receiver or method".into());
+        }
+        let handle=*receiver.get_or_insert_with(||self.emu.hle.jni.new_obj(crate::hle::jni::JObj::Other(class.into())));
+        let export=format!("Java_{}_{}",class.replace('/',"_"),method);
+        self.call(lib,&export,&[self.emu.hle.jni.env,handle]).map(|v|v as i32)
+    }
+
+    #[cfg(art_loader)]
+    pub(crate) fn probe_three_floats(&mut self,lib:&str,class:&str,method:&str,receiver:&mut Option<u32>,args:[u32;3])
+        -> Result<(),String> {
+        if !class.split('/').chain(std::iter::once(method)).all(|s| !s.is_empty() && s.bytes().all(|b|b.is_ascii_alphanumeric())) {
+            return Err("unsupported receiver or method".into());
+        }
+        let handle=*receiver.get_or_insert_with(||self.emu.hle.jni.new_obj(crate::hle::jni::JObj::Other(class.into())));
+        let export=format!("Java_{}_{}",class.replace('/',"_"),method);
+        self.call(lib,&export,&[self.emu.hle.jni.env,handle,args[0],args[1],args[2]]).map(|_|())
+    }
+
     pub(crate) fn begin_frame(&mut self) {
         if let Some(cpu)=self.emu.native.as_mut() {cpu.begin_frame(self.emu.icount);}
     }
 
+    pub(crate) fn shutdown_pending(&self)->bool { self.phase==Phase::SavingShutdown }
+
     pub fn shutdown(&mut self) -> Result<(),String> {
-        if self.phase!=Phase::Ready {return Err("runtime not ready".into());}
-        self.phase=Phase::Failed;
-        self.teardown()?;
+        if self.phase==Phase::Ready {
+            self.phase=Phase::Failed;
+            self.teardown()?;
+            // JNI_OnUnload and finalizers have run and cannot be replayed.
+            self.phase=Phase::SavingShutdown;
+        }
+        if !self.shutdown_pending() {return Err("runtime not ready".into());}
         self.emu.checkpoint()?;
         self.phase=Phase::Stopped;
         Ok(())
@@ -446,5 +582,13 @@ impl Runtime {
         self.emu.modules.methods.clear();
         self.emu.modules.classes.clear();
         Ok(())
+    }
+}
+
+impl Runtime {
+    #[cfg(art_jit)]
+    pub(crate) fn warm_ranges(&self) -> Vec<std::ops::Range<u32>> {
+        std::iter::once(&self.emu.lib).chain(self.emu.modules.extra.iter())
+            .flat_map(|lib|lib.executable.iter().cloned()).collect()
     }
 }

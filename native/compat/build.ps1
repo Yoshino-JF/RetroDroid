@@ -43,6 +43,8 @@ try{
     $guestFlags=@('--target=armv7a-linux-androideabi21','-shared','-fPIC','-nostdlib','-fno-builtin','-O1',
         '-Wl,--hash-style=sysv','-Wl,--pack-dyn-relocs=none','-Wl,--unresolved-symbols=ignore-all')
     & "$llvm/clang.exe" @guestFlags -marm '-Wl,-soname,libpeer.so' tests/native/compat/peer.c -o "$d/libpeer.so"
+    & "$llvm/clang.exe" @guestFlags -marm '-Wl,-soname,libsaveprobe.so' tests/native/compat/save_probe.c -o "$d/libsaveprobe.so"
+    node tests/native/compat/probe-saves.mjs $d
     $extraFlags=@()
     $graphicsLink=@()
     $draw=@()
@@ -54,6 +56,17 @@ try{
         & "$bin/clang++.exe" -O2 -std=c++20 -static -Iout/rd-preview/include native/compat/probe-gles.cpp out/rd-preview/libEGL.a out/rd-preview/libGLESv2.a -o "$d/probe-gles.exe"
         $env:PATH="$bin;$angle;$env:PATH"
         node tests/native/compat/probe-gles.mjs "$d/probe-gles.exe" | Tee-Object "$d/probe-gles.txt"
+        & "$llvm/clang.exe" @guestFlags -marm '-Wl,-soname,libbuffer.so' tests/native/compat/buffer_probe.c -o "$d/bufferprobe.so"
+        node tests/native/compat/buffer-probe.mjs $d $angle | Tee-Object "$d/buffer-probe.txt"
+        & "$llvm/clang.exe" @guestFlags -marm '-Wl,-soname,libreadcase.so' tests/native/compat/read_pixels.c tests/native/compat/copy_texture.c -o "$d/readpixels.so"
+        node tests/native/compat/read-pixels.mjs $d $angle | Tee-Object "$d/read-pixels.txt"
+        & "$llvm/clang.exe" @guestFlags -marm '-Wl,-soname,libshadercase.so' tests/native/compat/shader_queries.c -o "$d/shaderqueries.so"
+        node tests/native/compat/shader-queries.mjs $d $angle | Tee-Object "$d/shader-queries.txt"
+        & "$llvm/clang.exe" @guestFlags -marm '-Wl,-soname,libatc.so' tests/native/compat/atc.c -o "$d/atc.so"
+        # The runner's graphics settings are local to its process.
+        pwsh -NoProfile -File tests/native/compat/atc.ps1 -Core $d | Tee-Object "$d/atc.txt"
+        & "$llvm/clang.exe" @guestFlags -marm '-Wl,-soname,libdisplayprobe.so' tests/native/compat/display_probe.c -o "$d/displayprobe.so"
+        node tests/native/compat/display-probe.mjs $d $angle | Tee-Object "$d/display-probe.txt"
         $extraFlags=@('--cfg','compat_gles')
         $draw=@('-DDRAW')
         # --mount / --group must work from an ordinary shell without ANGLE on PATH.
@@ -72,7 +85,9 @@ try{
     & $rust @flags @desktopDeps --target x86_64-pc-windows-gnu --crate-type=staticlib --cfg compat_test @extraFlags $src -o "$d/compat.a"
     $libs=@('src/dynarmic/libdynarmic.a','externals/mcl/src/libmcl.a','externals/fmt/libfmt.a','externals/zydis/libZydis.a','externals/zydis/zycore/libZycore.a')|ForEach-Object{"out/dyn-host/$_"}
     'extern "C" void compat_smoke(); extern "C" int link_only(); int main(int argc,char**){if(argc>1)return link_only();compat_smoke();}'|Set-Content "$d/main.cpp" -Encoding ascii
-    & "$bin/clang++.exe" -static "$d/main.cpp" "$d/compat.a" out/dyn-host/rd.o @libs @graphicsLink -luser32 -lws2_32 -luserenv -lbcrypt -lntdll -ldbghelp -lsynchronization -o "$d/smoke.exe"
+    $dyn='.tools/reference/dynarmic'
+    & "$bin/clang++.exe" -std=c++20 -O3 -fvisibility=hidden "-I$dyn/src" "-I$dyn/externals/mcl/include" -Inative/rd -c "$d/stage/out/rd-lab/src/compat_cpu.cpp" -o "$d/compat_cpu.o"
+    & "$bin/clang++.exe" -static "$d/main.cpp" "$d/compat.a" "$d/compat_cpu.o" @libs @graphicsLink -luser32 -lws2_32 -luserenv -lbcrypt -lntdll -ldbghelp -lsynchronization -o "$d/smoke.exe"
     javac -d $d native/compat/AmzCheck.java tests/native/compat/AmzSmoke.java tests/native/compat/AmzRanges.java tests/native/compat/FramePng.java
     Push-Location $d
     try {

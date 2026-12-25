@@ -1,0 +1,60 @@
+#include "StaticVertexBuffers.h"
+#include <cassert>
+#include <cstdio>
+int main(){
+    StaticVertexBuffers v;
+    uint8_t data[12]={1,2,3};
+    v.uploaded(1,data,sizeof data);
+    assert(!v.pending(1));
+    data[0]=99;
+    v.newContext();
+    assert(v.pending(1) && v.pending(1)->size()==12 && v.pending(1)->front()==1);
+    v.restored(1);
+    assert(!v.pending(1));
+    v.newContext();
+    assert(v.pending(1));
+    v.forget(1);
+    assert(!v.pending(1));
+    v.uploaded(2,data,12);
+    v.newContext();
+    v.newContext();
+    assert(!v.pending(2));
+    v.uploaded(3,data,12);
+    v.uploaded(3,nullptr,12);
+    v.uploaded(4,data,16385);
+    v.uploaded(0,data,12);
+    v.newContext();
+    assert(!v.pending(3) && !v.pending(4) && !v.pending(0));
+    for(unsigned i=1;i<=65;++i)v.uploaded(i,data,12);
+    v.newContext();
+    assert(v.pending(64) && !v.pending(65));
+    v.uploaded(1,data,12);
+    assert(!v.pending(1));
+    v.newContext();
+    assert(v.pending(1) && v.pending(1)->front()==99 && !v.pending(64));
+    v.restored(1);
+    v.pauseDelete(1);
+    assert(v.pending(1) && v.pending(1)->size()==12);
+    assert(!v.atBind(1));
+    v.uploaded(2,data,12);
+    v.pauseDelete(2);
+    assert(!v.atBind(2));
+    v.uploaded(2,data,12);
+    assert(!v.pending(2));
+    v.restored(1);
+    assert(!v.pending(1));
+    v.pauseDelete(1);
+    v.newContext();
+    assert(v.pending(1) && v.pending(1)->front()==99);
+    assert(v.atBind(1));
+    v.pauseDelete(1);
+    v.newContext();
+    assert(!v.pending(1));
+    v.uploaded(1,data,12);
+    v.pauseDelete(1);
+    v.forget(1);
+    v.pauseDelete(1);
+    assert(!v.pending(1));
+    std::puts("PASS focus pause, context replacement and name reuse");
+    std::puts("PASS static VBO snapshot, restore, invalidation, lifetime and capacity");
+}

@@ -8,10 +8,16 @@
 #include <cstring>
 #include <cstdint>
 #include <bit>
+#include <array>
+#include <algorithm>
+#include <charconv>
+#include <string_view>
 #include <vector>
 #include <fcntl.h>
 #include <io.h>
 #include "../../tests/native/angle-display.h"
+#include "read_pixels.h"
+#include "shader_queries.h"
 
 static void check(bool ok,const char* why) {
     if(!ok)throw std::runtime_error(why);
@@ -38,6 +44,7 @@ static int count(GLenum name){
         case GL_POLYGON_OFFSET_UNITS: case GL_SAMPLE_COVERAGE_VALUE:
         case 0x84ff: // GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
         case 0x84fd: // GL_MAX_TEXTURE_LOD_BIAS, GLES 3
+        case GL_IMPLEMENTATION_COLOR_READ_TYPE: case GL_IMPLEMENTATION_COLOR_READ_FORMAT:
         case GL_PACK_ALIGNMENT: case GL_UNPACK_ALIGNMENT: return 1;
         case GL_MAX_VIEWPORT_DIMS: case GL_ALIASED_POINT_SIZE_RANGE:
         case GL_ALIASED_LINE_WIDTH_RANGE: case GL_DEPTH_RANGE: return 2;
@@ -111,6 +118,7 @@ static void state(uint32_t op,const uint32_t* a){
             check(glGetError()==GL_NO_ERROR,"framebuffer status");
             reply(&status,4);return;
         }
+        case 58: glGenerateMipmap(a[0]);break;
         default: throw std::runtime_error("unsupported state command");
     }
     const uint32_t error=glGetError();
@@ -161,6 +169,33 @@ static uint32_t bufferSize(GLenum target){
     glGetBufferParameteriv(target,GL_BUFFER_SIZE,&n);
     check(glGetError()==GL_NO_ERROR && n>=0 && unsigned(n)<=maxBuffer,"bound buffer size");
     return uint32_t(n);
+}
+// Client arrays and indices use private uploads in the same GL namespace.
+static std::array<GLuint,32> scratch{};
+static GLuint indices=0;
+static void deleteObjects(uint32_t kind,uint32_t encodedCount,uint32_t payload){
+    check(kind<=3,"unknown deletion object type");
+    const auto count=std::bit_cast<int32_t>(encodedCount);
+    check(count<=4096 && payload==4u*uint32_t(count>0?count:0),"object name array size");
+    if(count<0){
+        if(!deferredError)deferredError=GL_INVALID_VALUE;
+    }else if(count){
+        std::vector<GLuint> names(count);
+        check(fread(names.data(),sizeof(GLuint),count,stdin)==size_t(count),"truncated object names");
+        switch(kind){
+            case 0: glDeleteTextures(count,names.data());break;
+            case 1: glDeleteFramebuffers(count,names.data());break;
+            case 2: glDeleteRenderbuffers(count,names.data());break;
+            case 3:
+                for(auto& name:names)
+                    if(name==indices || std::find(scratch.begin(),scratch.end(),name)!=scratch.end())
+                        name=0;
+                glDeleteBuffers(count,names.data());
+                break;
+        }
+    }
+    const uint32_t error=glGetError();
+    reply(&error,4);
 }
 static void bufferCommand(uint32_t op,const uint32_t* a){
     const auto target=a[0],n=a[1],param=a[2],payload=a[3];
@@ -216,6 +251,26 @@ static uint32_t pixelBytes(GLenum fmt,GLenum type){
        (fmt==GL_RGBA && (type==GL_UNSIGNED_SHORT_4_4_4_4 || type==GL_UNSIGNED_SHORT_5_5_5_1)))return 2;
     throw std::runtime_error("unsupported pixel format");
 }
+static void copyTexture(bool sub,uint32_t payload){
+    uint32_t a[8];
+    check(!payload && fread(a,1,sizeof a,stdin)==sizeof a,"copy texture header");
+    const auto target=a[0], level=a[1];
+    const int i=sub?4:3;
+    const GLint x=std::bit_cast<int32_t>(a[i]), y=std::bit_cast<int32_t>(a[i+1]);
+    const auto w=a[i+2], h=a[i+3];
+    check(target==GL_TEXTURE_2D || (target>=GL_TEXTURE_CUBE_MAP_POSITIVE_X &&
+          target<=GL_TEXTURE_CUBE_MAP_NEGATIVE_Z),"copy texture target");
+    check(level<=12 && w<=4096 && h<=4096 && int64_t(x)+w<=INT32_MAX &&
+          int64_t(y)+h<=INT32_MAX && (sub ? a[2]<=4096-w && a[3]<=4096-h :
+          a[2]>=GL_ALPHA && a[2]<=GL_LUMINANCE_ALPHA && !a[7]),"copy texture bounds");
+    const auto charge=w*h*4;
+    check(charge<=maxBuffer && charge<=remaining,"copy texture limit");
+    remaining-=charge;
+    if(sub)glCopyTexSubImage2D(target,level,a[2],a[3],x,y,w,h);
+    else glCopyTexImage2D(target,level,a[2],x,y,w,h,0);
+    const uint32_t error=glGetError();
+    reply(&error,4);
+}
 static void texture(bool sub,uint32_t payload){
     uint32_t a[8];
     check(fread(a,1,sizeof a,stdin)==sizeof a,"texture header");
@@ -248,7 +303,6 @@ static void drawCommand(uint32_t op,const uint32_t* a){
     remaining-=n;
     std::vector<unsigned char> bytes(n);
     if(n)check(fread(bytes.data(),1,n,stdin)==n,"vertex transfer");
-    static GLuint scratch[32]{},indices=0;
     if(op==86){
         check(n>=24 && id<32 && param<=1048575,"attribute record");
         uint32_t v[6]; memcpy(v,bytes.data(),24);
@@ -336,35 +390,33 @@ static void shaderCommand(uint32_t op,const uint32_t* a){
         return;
     }
     switch(op){
-        case 60:
-            check(id==GL_VERTEX_SHADER || id==GL_FRAGMENT_SHADER,"shader type");
-            value=glCreateShader(id);break;
-        case 61:value=glCreateProgram();break;
+        case 60:case 61:case 70:case 71:{
+            GLuint result=0;
+            const auto err=shaderObject(op,id,result);
+            if(err && !deferredError)deferredError=err;
+            reply(&result,4);return;
+        }
         case 62:glShaderSource(id,1,&p,&len);break;
         case 63:glCompileShader(id);break;
         case 64:glAttachShader(id,param);break;
         case 65:glLinkProgram(id);break;
-        case 66:
-            check(param==GL_COMPILE_STATUS || param==GL_INFO_LOG_LENGTH ||
-                  param==GL_SHADER_TYPE || param==GL_DELETE_STATUS ||
-                  param==GL_SHADER_SOURCE_LENGTH,"shader parameter");
-            glGetShaderiv(id,param,&value);break;
-        case 67:
-            check(param==GL_LINK_STATUS || param==GL_INFO_LOG_LENGTH || param==GL_DELETE_STATUS ||
-                  param==GL_ACTIVE_ATTRIBUTES || param==GL_ACTIVE_ATTRIBUTE_MAX_LENGTH ||
-                  param==GL_ACTIVE_UNIFORMS || param==GL_ACTIVE_UNIFORM_MAX_LENGTH ||
-                  param==GL_VALIDATE_STATUS || param==GL_ATTACHED_SHADERS,"program parameter");
-            glGetProgramiv(id,param,&value);break;
-        case 68:value=glGetAttribLocation(id,p);break;
-        case 69:value=glGetUniformLocation(id,p);break;
-        case 70:glDeleteShader(id);break;
-        case 71:glDeleteProgram(id);break;
+        case 66:case 67:case 68:case 69:case 74:case 75:{
+            unsigned char packet[4104]{};
+            uint32_t bytes=0;
+            const auto err=shaderQuery(op,id,param,p,packet,bytes);
+            if(err){
+                if(!deferredError)deferredError=err;
+                // Location queries return -1. All other query output must
+                // stay untouched, signalled by the same marker as info logs.
+                const uint32_t invalid=0xffffffff;
+                reply(&invalid,(op==68 || op==69)?4:1);
+            }else reply(packet,bytes);
+            return;
+        }
         case 72:case 73: {
             std::vector<char> log(65536);
-            GLsizei used=0;
-            if(op==72)glGetShaderInfoLog(id,log.size(),&used,log.data());
-            else glGetProgramInfoLog(id,log.size(),&used,log.data());
-            const auto err=glGetError();
+            uint32_t bytes=0;
+            const auto err=shaderInfoLog(op,id,log.data(),log.size(),bytes);
             if(err==GL_INVALID_OPERATION || err==GL_INVALID_VALUE){
                 // On error the application must see its untouched output
                 // buffers and receive the original code on glGetError.
@@ -373,25 +425,71 @@ static void shaderCommand(uint32_t op,const uint32_t* a){
                 reply(&invalid,1);
                 return;
             }
-            check(err==GL_NO_ERROR && used>=0 && used<65536,"info log");
-            reply(log.data(),used+1);return;
-        }
-        case 74:case 75: {
-            std::vector<char> text(4096);
-            GLsizei used=0;GLint size=0;GLenum type=0;
-            if(op==74)glGetActiveAttrib(id,param,text.size(),&used,&size,&type,text.data());
-            else glGetActiveUniform(id,param,text.size(),&used,&size,&type,text.data());
-            check(glGetError()==GL_NO_ERROR && used>=0 && used<4095,"active variable");
-            std::vector<char> packet(8+used+1);
-            memcpy(packet.data(),&size,4);memcpy(packet.data()+4,&type,4);
-            memcpy(packet.data()+8,text.data(),used+1);
-            reply(packet.data(),packet.size());return;
+            check(err==GL_NO_ERROR,"info log");
+            reply(log.data(),bytes);return;
         }
         default:throw std::runtime_error("unknown shader command");
     }
-    check(glGetError()==GL_NO_ERROR,"shader command");
+    const auto error=glGetError();
+    if(op>=62 && op<=65)value=error; // Source/compile/attach/link report errors to the guest.
+    else check(error==GL_NO_ERROR,"shader command");
     reply(&value,4);
 }
+using ConfigBits=std::array<EGLint,6>;
+
+static ConfigBits parseConfigBits(std::string_view text){
+    ConfigBits bits{};
+    for(size_t i=0;i<bits.size();++i){
+        const auto comma=text.find(',');
+        const auto component=text.substr(0,comma);
+        check(!component.empty() && component.front()>='0' && component.front()<='9' &&
+              (i+1<bits.size())==(comma!=std::string_view::npos),"invalid EGL profile");
+        const auto* end=component.data()+component.size();
+        const auto parsed=std::from_chars(component.data(),end,bits[i]);
+        check(parsed.ec==std::errc{} && parsed.ptr==end,"invalid EGL profile");
+        if(comma!=std::string_view::npos)text.remove_prefix(comma+1);
+    }
+    return bits;
+}
+
+static EGLConfig choosePreferredConfig(EGLDisplay display,const ConfigBits& preferred){
+    // EGL treats RGBA sizes as minima. Leave them unconstrained here so
+    // the Android-style color preference can also select a lower bit depth.
+    const EGLint attrs[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
+        EGL_DEPTH_SIZE,preferred[4],EGL_STENCIL_SIZE,preferred[5],EGL_NONE};
+    EGLint count=0;
+    check(eglChooseConfig(display,attrs,nullptr,0,&count) && count>0 && count<=4096,
+          "no usable EGL profile config");
+    std::vector<EGLConfig> candidates(count);
+    EGLint found=0;
+    check(eglChooseConfig(display,attrs,candidates.data(),count,&found) && found>0 && found<=count,
+          "could not enumerate EGL profile configs");
+    constexpr ConfigBits attributes={EGL_RED_SIZE,EGL_GREEN_SIZE,EGL_BLUE_SIZE,EGL_ALPHA_SIZE,
+                                     EGL_DEPTH_SIZE,EGL_STENCIL_SIZE};
+    EGLConfig chosen{};
+    ConfigBits selected{};
+    int64_t closest=INT64_MAX;
+    for(EGLint i=0;i<found;++i){
+        ConfigBits actual{};
+        for(size_t j=0;j<actual.size();++j){
+            check(eglGetConfigAttrib(display,candidates[i],attributes[j],&actual[j]) && actual[j]>=0,
+                  "could not read EGL profile config attributes");
+        }
+        if(actual[4]<preferred[4] || actual[5]<preferred[5])continue;
+        int64_t distance=0;
+        for(size_t j=0;j<4;++j)distance+=std::abs(int64_t(actual[j])-preferred[j]);
+        if(distance<closest){
+            closest=distance;
+            chosen=candidates[i];
+            selected=actual;
+        }
+    }
+    check(chosen!=EGLConfig{},"no usable EGL profile config");
+    fprintf(stderr,"EGL config red=%d green=%d blue=%d alpha=%d depth=%d stencil=%d\n",
+            selected[0],selected[1],selected[2],selected[3],selected[4],selected[5]);
+    return chosen;
+}
+
 int main(int argc,char**argv){
     try{
         check(argc==3,"dimensions required");
@@ -405,8 +503,13 @@ int main(int argc,char**argv){
         const EGLint attrs[]={EGL_SURFACE_TYPE,EGL_PBUFFER_BIT,EGL_RENDERABLE_TYPE,EGL_OPENGL_ES2_BIT,
             EGL_RED_SIZE,8,EGL_GREEN_SIZE,8,EGL_BLUE_SIZE,8,EGL_ALPHA_SIZE,8,
             EGL_DEPTH_SIZE,16,EGL_STENCIL_SIZE,8,EGL_NONE};
-        EGLConfig cfg{}; EGLint found=0;
-        check(eglChooseConfig(display,attrs,&cfg,1,&found) && found,"EGL config");
+        EGLConfig cfg{};
+        if(const char* profile=std::getenv("RD_PROBE_EGL_CONFIG")){
+            cfg=choosePreferredConfig(display,parseConfigBits(profile));
+        }else{
+            EGLint found=0;
+            check(eglChooseConfig(display,attrs,&cfg,1,&found) && found,"EGL config");
+        }
         const EGLint dim[]={EGL_WIDTH,width,EGL_HEIGHT,height,EGL_NONE};
         auto surface=eglCreatePbufferSurface(display,cfg,dim);
         const EGLint version[]={EGL_CONTEXT_CLIENT_VERSION,2,EGL_NONE};
@@ -415,7 +518,8 @@ int main(int argc,char**argv){
               eglMakeCurrent(display,surface,surface,context),"EGL context");
         uint32_t cmd[5];
         while(fread(cmd,1,sizeof cmd,stdin)==sizeof cmd){
-            if(cmd[0]>=86)drawCommand(cmd[0],cmd+1);
+            if(cmd[0]==89 || cmd[0]==90)copyTexture(cmd[0]==90,cmd[1]);
+            else if(cmd[0]>=86)drawCommand(cmd[0],cmd+1);
             else if(cmd[0]>=60)shaderCommand(cmd[0],cmd+1);
             else if(cmd[0]==56){
                 const uint32_t y=cmd[1],rows=cmd[2];
@@ -431,6 +535,20 @@ int main(int argc,char**argv){
                 glPixelStorei(GL_PACK_ALIGNMENT,pack);
                 check(glGetError()==GL_NO_ERROR,"framebuffer readback");
                 reply(rgba.data(),rgba.size());
+            }
+            else if(cmd[0]==57)deleteObjects(cmd[3],cmd[1],cmd[2]);
+            else if(cmd[0]==58)state(cmd[0],cmd+1);
+            else if(cmd[0]==59){
+                const auto w=cmd[3],h=cmd[4];
+                check(w && h && w<=4096 && h<=4096 && 4*w*h<=65532 && 4*w*h<=remaining,
+                      "pixel readback limit");
+                const auto n=4*w*h;
+                remaining-=n;
+                std::vector<unsigned char> packet(4+n);
+                const uint32_t err=readRgba8(std::bit_cast<int32_t>(cmd[1]),
+                    std::bit_cast<int32_t>(cmd[2]),w,h,packet.data()+4,n);
+                std::memcpy(packet.data(),&err,4);
+                reply(packet.data(),err?4:4+n);
             }
             else if(cmd[0]==54 || cmd[0]==55)texture(cmd[0]==55,cmd[1]);
             else if(cmd[0]>=50)bufferCommand(cmd[0],cmd+1);

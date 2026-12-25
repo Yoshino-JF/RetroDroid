@@ -46,8 +46,10 @@ pub(super) fn register(r: &mut HashMap<&'static str, HleFn>) {
     r.insert("wcsncpy", wide_string_copy);
     r.insert("wprintf", wide_print);
     r.insert("strcoll", hle::libc::strcmp);
-    r.insert("strtoll", |e| parse_long_long(e, true));
-    r.insert("strtoull", |e| parse_long_long(e, false));
+    r.insert("strtol", |e| parse_long(e, true, false));
+    r.insert("strtoul", |e| parse_long(e, false, false));
+    r.insert("strtoll", |e| parse_long(e, true, true));
+    r.insert("strtoull", |e| parse_long(e, false, true));
     r.insert("readlink", hle::stdio::readlink);
     r.insert("__gnu_Unwind_Find_exidx", find_exidx);
     r.insert("frexpf", |e| {
@@ -86,12 +88,12 @@ pub(super) fn register(r: &mut HashMap<&'static str, HleFn>) {
     });
 }
 
-fn parse_long_long(e: &mut Emu, signed: bool) -> Flow {
+fn parse_long(e: &mut Emu, signed: bool, wide: bool) -> Flow {
     let (s, end, base) = (e.arg(0), e.arg(1), e.arg(2));
     if base != 0 && !(2..=36).contains(&base) {
         hle::libc::set_errno(e, 22);
         if end != 0 { e.mem.w32(end, s); }
-        e.ret64(0);
+        if wide { e.ret64(0); } else { e.ret(0); }
         return Flow::Ret;
     }
     let bytes = e.mem.cstr_bytes(s);
@@ -99,13 +101,15 @@ fn parse_long_long(e: &mut Emu, signed: bool) -> Flow {
     // Upstream returns a wrapping i64 and tracks unsigned magnitude overflow.
     let (v, n, overflow) = hle::libc::parse_int(bytes, base, signed);
     if end != 0 { e.mem.w32(end, s + n as u32); }
-    let range_error = overflow || (signed && v != 0 && (v < 0) != neg);
-    if range_error {
+    // Check the magnitude before applying unsigned negation at guest width.
+    let magnitude = if neg { (v as u64).wrapping_neg() } else { v as u64 };
+    let max = if wide { u64::MAX } else { u32::MAX as u64 };
+    let limit = if signed { (max >> 1) + u64::from(neg) } else { max };
+    let result = if overflow || magnitude > limit {
         hle::libc::set_errno(e, 34);
-        e.ret64(if !signed { u64::MAX } else if neg { i64::MIN as u64 } else { i64::MAX as u64 });
-    } else {
-        e.ret64(v as u64);
-    }
+        if signed && neg { limit.wrapping_neg() } else { limit }
+    } else { v as u64 };
+    if wide { e.ret64(result); } else { e.ret(result as u32); }
     Flow::Ret
 }
 
@@ -192,7 +196,11 @@ fn wide_string_copy(e: &mut Emu) -> Flow {
 
 fn wide_print(e: &mut Emu) -> Flow {
     let mut args = VaArgs::from_call(e, 1);
-    let units = hle::fmt::format_wide(e, e.arg(0), &mut args);
+    let Some(units) = hle::fmt::format_wide(e, e.arg(0), &mut args) else {
+        hle::libc::set_errno(e, 75);
+        e.ret(u32::MAX);
+        return Flow::Ret;
+    };
     let s: String = units.iter().map(|&c| char::from_u32(c).unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
     e.log(&format!("[stdout] {s}"));
     e.ret(units.len() as u32);

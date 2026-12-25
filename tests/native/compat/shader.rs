@@ -10,6 +10,20 @@ fn draw(op:u32,id:u32,param:u32,data:&[u8]){
     assert_eq!(u32::from_le_bytes(out.try_into().unwrap()),0,"GLES draw op {op}");
 }
 impl Attributes {
+    pub(super) fn delete_buffer(&mut self,id:u32) {
+        if id==0 {return}
+        if self.array==id {self.array=0}
+        if self.element==id {self.element=0}
+        // Draw submission is deferred. Drop the captured offset too, so a
+        // reused name cannot revive it or reinterpret it as a client address.
+        // The attribute stays enabled until the guest explicitly disables it.
+        for slot in &mut self.values {
+            if slot.is_some_and(|v|v[5]==id) {*slot=None}
+        }
+    }
+    pub(super) fn bound_buffer(&self,target:u32)->u32 {
+        if target==0x8892 {self.array}else{self.element}
+    }
     pub fn call(&mut self,mem:&Memory,name:&str,a:&[u32])->bool{
         match name {
             "glBindBuffer"=>{
@@ -94,15 +108,6 @@ fn output(mem:&mut Memory,p:u32,v:u32){
     assert!(super::checked_range(p,4),"GL output address");
     mem.w32(p,v);
 }
-fn put_string(mem:&mut Memory,dst:u32,cap:u32,len:u32,text:&[u8]){
-    assert!(cap<=1<<20 && text.last()==Some(&0));
-    let n=(text.len()-1).min(cap.saturating_sub(1) as usize);
-    if cap>0{
-        assert!(super::valid_buffer(dst,n as u32+1));
-        mem.write_cstr(dst,&text[..n]);
-    }
-    if len!=0 {output(mem,len,n as u32);}
-}
 pub fn dispatch(mem:&mut Memory,name:&str,a:&[u32],trace:bool)->Option<u32>{
     let op=match name{
         "glUniform1f"|"glUniform1fv"=>76,"glUniform2fv"=>77,"glUniform3fv"=>78,"glUniform4fv"=>79,
@@ -134,28 +139,19 @@ pub fn dispatch(mem:&mut Memory,name:&str,a:&[u32],trace:bool)->Option<u32>{
             mem.slice(p,len)
         };
         let out=send(op,id,count,data);
-        assert_eq!(u32::from_le_bytes(out.try_into().unwrap()),0,"driver error in {name}");
-        return Some(0);
+        let error=u32::from_le_bytes(out.try_into().unwrap());
+        if op==85 {assert_eq!(error,0,"driver error in {name}");}
+        return Some(error);
     }
     let param=if matches!(op,64|66|67|74|75){a[1]}else{0};
     let mut source=Vec::new();
     let data=match op{
         62=>{
-            let count=a[1] as usize;
-            assert!((1..=128).contains(&count) && super::checked_range(a[2],count*4));
-            assert!(a[3]==0 || super::checked_range(a[3],count*4));
             let mut lengths=Vec::new();
-            for i in 0..a[1]{
-                let p=mem.r32(a[2]+4*i);
-                let n=if a[3]==0 {-1}else{mem.r32(a[3]+4*i) as i32};
-                let remain=(1<<20)-source.len();
-                let bytes=if n<0 {string(mem,p,remain)}else{
-                    assert!((n as usize)<=remain && super::valid_buffer(p,n as u32));
-                    mem.slice(p,n as usize)
-                };
+            if let Err(error)=super::shader_source_parts(mem,a,|n,bytes|{
                 if trace {lengths.push((n,bytes.len()));}
                 source.extend_from_slice(bytes);
-            }
+            }){return Some(error)}
             if trace {super::emit(&format!("segments shader={id} bytes={} lengths={lengths:?}",source.len()));}
             source.as_slice()
         }
@@ -163,25 +159,27 @@ pub fn dispatch(mem:&mut Memory,name:&str,a:&[u32],trace:bool)->Option<u32>{
         _=>&[],
     };
     let out=send(op,id,param,data);
+    if matches!(op,66|67|74|75) && out==[0xff] {return Some(0)}
     if op>=74 {
-        assert!(out.len()>=9);
-        output(mem,a[4],u32::from_le_bytes(out[..4].try_into().unwrap()));
-        output(mem,a[5],u32::from_le_bytes(out[4..8].try_into().unwrap()));
-        put_string(mem,a[6],a[2],a[3],&out[8..]);
+        super::active_variable(mem,a,&out);
         return Some(0);
     }
     if op>=72 {
         if out==[0xff] {
+            super::record(super::Audit::Call("invalid_log"));
             super::emit(&format!("GLES {name} id={id} invalid object, error queued"));
             return Some(0);
         }
-        put_string(mem,a[3],a[1],a[2],&out);
+        super::shader_info_log(mem,a,&out);
         return Some(0);
     }
     let value=u32::from_le_bytes(out.try_into().unwrap());
     if op==66||op==67 {
         output(mem,a[2],value);
         if param==0x8b81||param==0x8b82 {
+            super::record(super::Audit::Call(match (op,value) {
+                (66,0)=>"shader_failed",(66,_)=>"shader_ok",(_,0)=>"program_failed",_=>"program_ok",
+            }));
             super::emit(&format!("GLES {name} id={id} status={value}"));
             if value==0 {
                 let info=send(if op==66 {72}else{73},id,0,&[]);
