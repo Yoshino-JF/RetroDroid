@@ -16,6 +16,7 @@ RetroDroid 是面向旧版 Android ARM32 游戏的兼容层实验项目。这里
 - [native/rd](native/rd/) 包含 Dynarmic 桥、CPU 运行时和预热实验。
 - [native/compat](native/compat/README.md) 包含跨游戏加载器、运行时和诊断工具。
 - [Android 宿主接入与验证](docs/android-host.md) 介绍 ARM64 JIT 预热、AAudio、GLES、触控和生命周期。
+- [iOS ARM64 独立实验](docs/ios-host.md) 记录社区架构、只读 IPA 检查和自建画面测试。尚不支持加载游戏。
 - [tests/native/compat](tests/native/compat/) 包含自建测试库和 Android 验证程序。
 - [docs](docs/) 包含跨游戏适配记录。历史文档提到的 MC2 私有回放、游戏专用构建脚本和旧工作目录仅作开发记录。
 
