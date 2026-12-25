@@ -8,12 +8,18 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.nio.ByteBuffer;
 import javax.microedition.khronos.egl.EGLConfig;
 import javax.microedition.khronos.opengles.GL10;
 
 public final class Probe extends Activity implements GLSurfaceView.Renderer {
     static { System.loadLibrary("rdprobe"); }
-    private static native int draw(int width,int height,int x,int y);
+    private static native int draw(ByteBuffer state,int width,int height,int x,int y);
+    private static native int transition(ByteBuffer state,int event);
+    private static final int CREATE=0, RESUME=1, PAUSE=2;
+    private final ByteBuffer state=ByteBuffer.allocateDirect(64);
+    private volatile boolean active;
+    private boolean failed;
 
     private GLSurfaceView surface;
     private TextView status;
@@ -31,14 +37,15 @@ public final class Probe extends Activity implements GLSurfaceView.Renderer {
         v.setPadding(pad,pad,pad,pad);
         return v;
     }
-    @Override public void onCreate(Bundle state){
-        super.onCreate(state);
+    @Override public void onCreate(Bundle saved){
+        super.onCreate(saved);
         LinearLayout panel=new LinearLayout(this);
         panel.setBackgroundColor(0xff091421);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.addView(label("RETRODROID   /   ARM64 LAB",16,0xff62f6d5));
         surface=new GLSurfaceView(this);
-        status=label("自建样本 · 等待首帧",13,0xffd2e3f0);
+        status=label("Objective-C · 等待首帧",13,0xffd2e3f0);
+        notifyDelegate(CREATE);
         surface.setEGLContextClientVersion(2);
         surface.setRenderer(this);
         surface.setRenderMode(GLSurfaceView.RENDERMODE_WHEN_DIRTY);
@@ -61,16 +68,36 @@ public final class Probe extends Activity implements GLSurfaceView.Renderer {
         width=w;height=h;point=-1;lastResult=0;
     }
     @Override public void onDrawFrame(GL10 gl){
+        if(!active)return;
         long p=point;
         int x=p<0?width/2:Math.min(width-1,(int)(p>>>32));
         int y=p<0?height/2:Math.min(height-1,(int)p);
-        int result=draw(width,height,x,y);
+        int result=draw(state,width,height,x,y);
         if(result!=lastResult){
             lastResult=result;
-            String s=result>0 ? "自建样本 · "+result+" 个矩形 · 拖动定位" : "诊断码 "+result;
+            String s=result>0 ? "Objective-C · "+result+" 个矩形 · 拖动定位" : "诊断码 "+result;
             status.post(()->status.setText(s));
         }
     }
-    @Override protected void onPause(){surface.onPause();super.onPause();}
-    @Override protected void onResume(){super.onResume();surface.onResume();surface.requestRender();}
+    private void notifyDelegate(int event){
+        if(failed)return;
+        int result=transition(state,event);
+        if(result<0){
+            failed=true;
+            status.setText("生命周期诊断码 "+result);
+        }
+    }
+    @Override protected void onPause(){
+        active=false;
+        surface.onPause(); // wait for any in-flight draw before updating state
+        notifyDelegate(PAUSE);
+        super.onPause();
+    }
+    @Override protected void onResume(){
+        super.onResume();
+        notifyDelegate(RESUME);
+        active=!failed;
+        surface.onResume();
+        surface.requestRender();
+    }
 }

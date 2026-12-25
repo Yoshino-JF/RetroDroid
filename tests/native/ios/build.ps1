@@ -19,6 +19,10 @@ try {
     & "$llvm/clang.exe" -target arm64-apple-ios12.0 -ffreestanding -O2 -Wall -Wextra -Werror -c "$src/dependencies.m" -o "$out/meta.o"
     & "$llvm/ld.lld.exe" -flavor darwin -arch arm64 -platform_version ios 12.0 12.0 -undefined dynamic_lookup -e _main -o "$out/meta" "$out/meta.o"
     python "$src/pack_fixture.py" $out
+    & "$llvm/clang.exe" -target arm64-apple-ios12.0 -ffreestanding -fno-stack-protector -fno-objc-arc -O2 -Wall -Wextra -Werror -Inative/ios -c "$src/messages.m" -o "$out/messages.o"
+    & "$llvm/clang.exe" -target arm64-apple-ios12.0 -ffreestanding -fno-stack-protector -fno-objc-arc -O2 -Wall -Wextra -Werror -Inative/ios -c "$src/methods.m" -o "$out/methods.o"
+    & "$llvm/clang.exe" -target arm64-apple-ios12.0 -ffreestanding -fno-stack-protector -fno-objc-arc -O2 -Wall -Wextra -Werror -Inative/ios -Xclang -ast-dump=json -fsyntax-only "$src/messages.m" > "$out/calls.json"
+    python "$src/link_messages.py" $out $llvm
     & "$llvm/clang.exe" -target arm64-apple-ios12.0 -ffreestanding -fno-stack-protector -fno-vectorize -fno-slp-vectorize -O2 -Wall -Wextra -Werror -Inative/ios -c "$src/apple_draw.c" -o "$out/apple_draw.o"
     python "$src/link_draw.py" $out $llvm
     # A/B reference only. The native control is never added to the APK.
@@ -34,7 +38,11 @@ try {
         & "$llvm/llvm-nm.exe" -D --defined-only "$syslib/libGLESv$version.so" | Set-Content -Encoding ascii "$out/gles$version.txt"
     }
     $so="$abi/librdprobe.so"
-    & "$llvm/clang.exe" --target=aarch64-linux-android29 -std=c11 -Wall -Wextra -Werror -Oz -fPIC -shared -s -fvisibility=hidden -Inative/ios "-Wa,-I,$out" "$src/host.c" "$src/probe.S" "$out/apple_draw.S" -lGLESv2 '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' '-Wl,-soname,librdprobe.so' -o $so
+    & "$llvm/clang.exe" --target=aarch64-linux-android29 -std=c11 -Wall -Wextra -Werror -Oz -fPIC -shared -fvisibility=hidden -Inative/ios "-I$out" "-Wa,-I,$out" `
+        "$src/host.c" "$src/application.c" "$src/probe.S" "$out/apple_draw.S" "$out/slots.S" -lGLESv2 `
+        '-Wl,-z,max-page-size=16384' '-Wl,--no-undefined' '-Wl,-soname,librdprobe.so' -o "$out/symbols.so"
+    & "$llvm/llvm-nm.exe" --print-size --defined-only "$out/symbols.so" | Set-Content -Encoding ascii "$out/symbols.txt"
+    & "$llvm/llvm-strip.exe" -s "$out/symbols.so" -o $so
     & "$llvm/llvm-objdump.exe" --no-show-raw-insn -d $so | Set-Content -Encoding ascii "$out/elf-disassembly.txt"
     $segments=@((& "$llvm/llvm-readelf.exe" -l --wide $so) -match '^\s*LOAD\s')
     if(!$segments.Count -or ($segments -notmatch '\s0x4000\s*$') -or ($segments -match 'RWE')){throw 'Invalid ELF segments'}

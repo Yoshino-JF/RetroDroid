@@ -10,6 +10,7 @@ from pack_fixture import fixture_text, inventory, read_image, require
 from inspect_image import summary, stream_summary, scan_ipa, compare_gles, exports
 from io import BytesIO
 from verify_draw import DrawProof
+from verify_messages import MessageProof
 from link_draw import CALLS
 
 
@@ -166,9 +167,11 @@ def check_package(directory, apk):
     control=DrawProof(directory/'control',native,elf_loads(native),control=True)
     draws=bytearray()
     for base in (0x100004000,0x70000000+addresses[0]):
+        messages=MessageProof(directory,so,loads,base-addresses[0] if base<0x100000000 else 0x100000000)
         for w,h in [(128,128),(854,480),(1920,1080),(2624,1280),(1280,2624),(16384,16384)]:
             for x,y in [(0,0),(w//2,h//2),(w-1,h-1),(w//4,3*h//4)]:
                 rects=emulate(text,base,w,h,x,y)
+                rects=messages.draw(w,h,x,y,rects)
                 reference=control.run(rects,h)
                 rects=proof.run(rects,h)
                 require(rects==reference,'NDK output mismatch')
@@ -176,8 +179,11 @@ def check_package(directory, apk):
                     draws.extend(struct.pack('<3I',w,h,len(rects)))
                     for rect in rects:
                         draws.extend(struct.pack('<5I',*rect))
+        messages.finish()
         for case in [(0,720,0,0),(1280,720,1280,719),(1280,720,0,0,2),(16385,720,0,0)]:
             emulate(text,base,*case)
+    print('PASS 3 original iOS method bodies, nil, inheritance, overrides, mixed ABI and launch/pause/resume')
+    print('PASS 48 delegate frames, send 7 vs direct 3 instructions; resume 4, two 8-byte class tables')
     proof.run([(1,2,3,4,0x123456)],128,error=0x0505)
     control.run([(1,2,3,4,0x123456)],128,error=0x0505)
     require(len(proof.counts)==len(control.counts)==48 and min(proof.counts+control.counts)>0,
