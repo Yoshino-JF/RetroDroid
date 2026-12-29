@@ -144,6 +144,37 @@ fn directory(root:&Path,package:&str,user:&str)->io::Result<PathBuf>{
     Ok(path)
 }
 
+/// Host-resolved resources. Guest paths never select host files.
+pub enum ResourceSource<'a> {
+    Indexed { index: &'a Path, payload: &'a Path },
+    Amz(&'a Path),
+}
+#[derive(Clone,Copy)]
+pub enum SaveSlot { Player, Diagnostic, Benchmark }
+impl SaveSlot {
+    pub fn name(self)->&'static str {
+        match self { Self::Player=>"player", Self::Diagnostic=>"diagnostic", Self::Benchmark=>"benchmark" }
+    }
+}
+pub struct GameMount<'a> {
+    pub package: &'a str,
+    pub data_root: &'a str,
+    pub resources: ResourceSource<'a>,
+    pub slot: SaveSlot,
+}
+impl GameMount<'_> {
+    pub fn open(self,parent:&Path,services:Box<dyn Platform>)->Result<(Roots,Mounted),String>{
+        let roots=Roots::new(self.package,self.data_root)?;
+        // Reject broken resources before creating or locking any profile.
+        let assets=match self.resources {
+            ResourceSource::Indexed{index,payload}=>Assets::Indexed(Pack::open(index,payload)?),
+            ResourceSource::Amz(path)=>Assets::Archive(amz::Amz::open(path).map_err(|e|e.to_string())?),
+        };
+        let host=Mounted::open(&roots,assets,parent,self.slot.name(),services)?;
+        Ok((roots,host))
+    }
+}
+
 pub struct Mounted {
     roots:Roots,
     assets:Assets,

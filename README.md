@@ -9,7 +9,7 @@ RetroDroid 是面向旧版 Android ARM32 游戏的兼容层实验项目。这里
 | [MC2-remastered](https://github.com/Yoshino-JF/MC2-remastered) | 《现代战争 2 黑色飞马》的启动、界面和关卡适配 |
 | [NOVA2-remastered](https://github.com/Yoshino-JF/NOVA2-remastered) | 《N.O.V.A. 2》的启动、资源、字形和游戏参数 |
 
-两个游戏项目各自固定兼容层版本。此仓库的源码更新不会自动替换已发行的 APK。
+各游戏项目独立发布。此仓库的源码更新不会自动替换已发行的 APK。MC1、MC2 和 NOVA 2 的 JIT 接入与验证见[共享导入处理](docs/fast-imports.md)。
 
 ## 目录
 
@@ -30,3 +30,11 @@ RetroDroid 是面向旧版 Android ARM32 游戏的兼容层实验项目。这里
 4. 运行 `pwsh -NoProfile -File ./tests/native/compat/host/build.ps1` 验证独立 JVM 回调并交叉构建 ARM64 宿主测试库。此步骤需要第 2 步生成的 `out/dynarmic-arm64`。
 
 拆分版本用 `profile-base.rs` 和 `gles-base.inc` 保存了存档及 GLES 公用部分。当前测试结果不代表任意 ARM32 游戏都可运行。
+
+## 共享 Android 宿主
+
+三款游戏的接入范围、独立构建和回归方法见[宿主接入说明](docs/shared-host.md)。
+
+旧版《死亡扳机》的接入及验证见 [Unity 4 与 Mono 宿主](docs/unity4.md)。
+
+[资源挂载与存档适配](docs/storage.md) 包含新游戏模板、索引生成和合成存档复验方法。

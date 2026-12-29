@@ -89,6 +89,8 @@ fn amz_cases(){
     println!("PASS AMZ lazy verified mount, sequential, checkpoint seek, stored, EOF, malformed archive rejection");
 }
 
+mod game_template { include!("game_template.rs"); }
+
 fn storage_cases() {
     use crate::storage::{Mounted,Pack};
     use std::{fs, path::PathBuf, time::{SystemTime,UNIX_EPOCH}};
@@ -118,6 +120,33 @@ fn storage_cases() {
     }
     fs::write(&index,plan).unwrap();
     assert_eq!(pack().unwrap().probe().unwrap(),(2,131080,2));
+    {
+        use crate::storage::{ResourceSource,SaveSlot};
+        let host=||Box::new(Host(Rc::new(Seen::default())));
+        let open=|slot|game_template::mount(ResourceSource::Indexed{index:&index,payload:&payload},&root,slot,host());
+        let missing=root.join("missing.amz");
+        assert!(game_template::mount(ResourceSource::Amz(&missing),&root,SaveSlot::Player,host()).is_err());
+        assert!(!root.join("rdcompat-v1").exists());
+        let (_,mut player)=open(SaveSlot::Player).unwrap();
+        assert!(open(SaveSlot::Player).is_err());
+        let mut bytes=[0;8];
+        assert_eq!(player.file_read("app/slot",131068,&mut bytes),8);
+        assert_eq!(&bytes,b"abcdefgh");
+        player.save_store("app/slot",b"player");
+        player.checkpoint().unwrap();
+        for slot in [SaveSlot::Diagnostic,SaveSlot::Benchmark] {
+            let (_,mut separate)=open(slot).unwrap();
+            assert!(separate.save_load("app/slot").is_none());
+            separate.save_store("app/slot",slot.name().as_bytes());
+            separate.checkpoint().unwrap();
+        }
+        drop(player);
+        for slot in [SaveSlot::Player,SaveSlot::Diagnostic,SaveSlot::Benchmark] {
+            let (_,mut restored)=open(slot).unwrap();
+            assert_eq!(restored.save_load("app/slot").unwrap(),slot.name().as_bytes());
+        }
+        println!("PASS game template mount, failed archive, writer lock and three isolated slots");
+    }
     let one=Roots::new("org.synthetic.one","/sdcard/vendor/title/").unwrap();
     let two=Roots::new("org.synthetic.two","/sdcard/vendor/title/").unwrap();
     let mount=|roots:&Roots,user:&str|Mounted::open(roots,pack().unwrap(),&root,user,

@@ -2,6 +2,12 @@ package local.retrodroid.host;
 
 // A budget for real render calls. Never skip a guest frame or change its clock.
 public final class FramePacer {
+    // Display tick and minimum-gap policies use ceiling-rounded periods.
+    public static long nextDeadline(long previous,long now,long interval,long minGap){
+        long late=now-previous;
+        if(late>=interval)return now+interval;
+        return now+Math.max(interval-late,minGap);
+    }
     private final boolean followGame;
     private long period;
     private boolean started;

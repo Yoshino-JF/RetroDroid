@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include "host/GlesBackend.h"
 #include <cstdint>
 #include <cmath>
 
@@ -14,7 +15,7 @@ static_assert(expandedFrame(13,1564,720,854,480));
 static_assert(!expandedFrame(13,1281,720,854,480));
 static_assert(!expandedFrame(16,1564,720,854,480));
 constexpr int scaled(int units,int to,int from){
-    const auto value=(int64_t(units)*to+(units<0?-from/2:from/2))/from;
+    const auto value=rd::gles::pixel(units,to,from);
     return int(std::clamp<int64_t>(value,INT32_MIN,INT32_MAX));
 }
 constexpr bool mainView(int w,int h,int lw,int lh){

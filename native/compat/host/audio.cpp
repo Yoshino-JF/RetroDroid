@@ -8,6 +8,7 @@
 #include <memory>
 #include <unordered_map>
 #include "AudioPacing.h"
+#include "GameAudio.h"
 
 namespace {
 struct Output {
@@ -64,13 +65,7 @@ struct Output {
         AAudioStreamBuilder* b=nullptr;
         auto rc=AAudio_createStreamBuilder(&b);
         if(rc==AAUDIO_OK){
-            AAudioStreamBuilder_setDirection(b,AAUDIO_DIRECTION_OUTPUT);
-            AAudioStreamBuilder_setUsage(b,AAUDIO_USAGE_GAME);
-            AAudioStreamBuilder_setSharingMode(b,AAUDIO_SHARING_MODE_SHARED);
-            AAudioStreamBuilder_setFormat(b,AAUDIO_FORMAT_PCM_I16);
-            AAudioStreamBuilder_setChannelCount(b,channels);
-            AAudioStreamBuilder_setSampleRate(b,hz);
-            AAudioStreamBuilder_setPerformanceMode(b,AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+            rd::configureGameAudio(b,AAUDIO_FORMAT_PCM_I16,channels,hz);
             AAudioStreamBuilder_setDataCallback(b,callback,this);
             AAudioStreamBuilder_setErrorCallback(b,error,this);
             rc=AAudioStreamBuilder_openStream(b,&stream);
@@ -138,7 +133,9 @@ extern "C" void art_pcm_suspend(){
     for(auto& pair:tracks)art_pcm_control(pair.first,2);
 }
 
+#ifndef RD_CUSTOM_AUDIO_LOG
 extern "C" void art_pcm_reset(){ tracks.clear(); }
 extern "C" void art_audio_log(const char* msg,size_t n){
     __android_log_print(ANDROID_LOG_INFO,"RDHost","%.*s",int(std::min<size_t>(4096,n)),msg);
 }
+#endif

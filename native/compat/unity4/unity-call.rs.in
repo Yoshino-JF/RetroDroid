@@ -1,0 +1,51 @@
+    fn unity_call(&mut self,player:u32,name:&str,sig:&str,objects:&[u32])->Result<u32,String> {
+        use crate::hle::jni::JObj;
+        let Some(JObj::Other(class))=self.emu.hle.jni.get(player) else {return Err("no instance".into());};
+        let valid=match (class.as_str(),name,sig,objects) {
+            (PLAYER,"unityAndroidInit","(Ljava/lang/String;Ljava/lang/String;)Z",[assets,lib])=>
+                self.emu.hle.jni.string(*assets).as_deref()==Some(UNITY_ASSETS) &&
+                self.emu.hle.jni.string(*lib).as_deref()==Some(UNITY_LIB),
+            (PLAYER,"nativeFile","(Ljava/lang/String;)V",[p])=>matches!(self.emu.hle.jni.string(*p).as_deref(),Some(UNITY_APK|OBB_PATH)),
+            (PLAYER,"initJni","()V",[]) | (PREFS,"InitPlayerPrefs","()V",[])=>true,
+            (PLAYER,"nativeSetExtras","(Landroid/os/Bundle;)V",[0]) |
+            (PLAYER,"nativeInit","(II)V",[2,1])=>true,
+            (PLAYER,"nativeRecreateGfxState","()V",[]) |
+            (PLAYER,"nativeResize","(IIII)V",[@WIDTH@,@HEIGHT@,@WIDTH@,@HEIGHT@]) |
+            (PLAYER,"nativeRender","()Z",[])=>self.emu.hle.dt_ctor.as_ref().is_some_and(|a|a.surface),
+            (PLAYER,"nativeTouch","(IFFIJI)V",[id,x,y,action,_,_,4098])=>
+                engine_bootstrap(&self.emu) && *id<DT_TOUCH_SLOTS && *action<=2 &&
+                (0.0..@WIDTH@.0).contains(&f32::from_bits(*x)) &&
+                (0.0..@HEIGHT@.0).contains(&f32::from_bits(*y)),
+            (PLAYER,"nativeSetInputCanceled","(Z)V",[1]) |
+            (PLAYER,"nativeSoftInputClosed"|"nativeDone","()V",[]) |
+            (PLAYER,"nativePause","()Z",[]) |
+            (PLAYER,"unityAndroidPrepareGameLoop"|"nativeResume","()V",[]) |
+            (PLAYER,"nativeRequested32bitDisplayBuffer","()Z",[]) |
+            (PLAYER,"nativeRequestedAA","()I",[]) |
+            (PLAYER,"nativeFocusChanged","(Z)V",[1])=>engine_bootstrap(&self.emu),
+            (PLAYER,"nativeInitWWW","(Ljava/lang/Class;)V",[p])=>
+                matches!(self.emu.hle.jni.get(*p),Some(JObj::Class(c)) if c==WWW),
+            _=>false,
+        };
+        if self.phase!=Phase::Ready || !valid {
+            return Err("invalid Unity call or phase".into());
+        }
+        let dex=self.emu.hle.dt_ctor.as_ref().and_then(|a|a.dex.as_ref()).ok_or("missing DEX")?;
+        if !dex.contains(&format!("M\t{class}\t{name}\t{sig}\tinstance")) {
+            return Err(format!("missing instance method {name}{sig}"));
+        }
+        let key=(class.to_owned(),name.to_owned(),sig.to_owned());
+        let pc=*self.emu.modules.methods.get(&key).ok_or("missing registered Unity method")?;
+        if !code(image(&self.emu,self.index("libunity.so")?),pc) {return Err("target outside Unity".into());}
+        let mut args=vec![self.emu.hle.jni.env,player];
+        args.extend_from_slice(objects);
+        eprintln!("UNITY begin {name}{sig} pc={pc:#x} instance={player:#x}");
+        let result=self.emu.call(pc,&args).map_err(|err|{
+            self.phase=Phase::Failed;
+            format!("{}.{name} {err}",key.0)
+        })?;
+        eprintln!("UNITY returned {name} ticks={}",self.emu.icount);
+        self.finish_offline_request()?;
+        Ok(result)
+    }
+

@@ -1,0 +1,113 @@
+// Direct embedding probe, intentionally separate from Unity's full startup.
+fn mono_maps(e: &Emu) -> Vec<u8> {
+    // Snapshot of guest image segments and reserved guest arenas only.
+    use crate::mem::{HEAP_BASE,STACK_BASE,STACK_END};
+    let mut text = String::new();
+    for (i,name) in e.modules.names.iter().enumerate() {
+        let lib = image(e,i);
+        for r in &lib.mapped {
+            let mode = if code(lib,r.start) {"r-xp"} else {"rw-p"};
+            let lo = r.start & !4095;
+            let hi = (r.end+4095) & !4095;
+            text += &format!("{lo:08x}-{hi:08x} {mode} {:08x} 00:00 0 /dt/lib/{name}\n",lo-lib.base);
+        }
+    }
+    text += &format!("{HEAP_BASE:08x}-{STACK_BASE:08x} rw-p 00000000 00:00 0 [heap]\n");
+    text += &format!("{:08x}-{STACK_END:08x} rw-p 00000000 00:00 0 [stack]\n",STACK_END-(8<<20));
+    text.into_bytes()
+}
+
+impl Runtime {
+    fn mono_literal(&mut self, text:&str) -> u32 {
+        let p=self.emu.hle.static_alloc(text.len() as u32+1,4);
+        self.emu.mem.write_cstr(p,text.as_bytes());
+        p
+    }
+
+    fn mono_pointer(&mut self,name:&str,args:&[u32])->Result<u32,String> {
+        let p=self.mono_step(name,args)?;
+        if !(4096..=crate::mem::GUEST_SIZE as u32-4).contains(&p) {
+            return Err(format!("{name} invalid guest pointer {p:#x}"));
+        }
+        Ok(p)
+    }
+
+    // Open only the pinned game's C# dependency graph. No host CLR execution,
+    // script invocation, class constructors or Unity internal-call stubs.
+@ASSEMBLY_CHECKS@    fn mono_step(&mut self, name:&str, args:&[u32]) -> Result<u32,String> {
+        eprintln!("MONO begin {name}");
+        let p = self.call("libmono.so",name,args).map_err(|e|format!("{name}: {e}"))?;
+        eprintln!("MONO returned {name} r0={p:#x} ticks={}",self.emu.icount);
+        Ok(p)
+    }
+
+    pub(crate) fn probe_mono(&mut self, image:Vec<u8>) -> Result<(),String> {
+        if image.len()>8<<20 || !image.starts_with(b"MZ") {
+            return Err("bad guest core library".into());
+        }
+        let maps=mono_maps(&self.emu);
+        let audit = self.emu.hle.dt_ctor.as_mut().ok_or("missing bootstrap audit")?;
+        audit.maps=Some(maps);
+        if !audit.loading {return Err("missing Unity JNI bootstrap".into());}
+        audit.core = Some(image);
+        let mut literal = |s:&str| {
+            let ptr = self.emu.hle.static_alloc(s.len() as u32+1,4);
+            self.emu.mem.write_cstr(ptr,s.as_bytes());
+            ptr
+        };
+        let lib = literal("/dt/lib");
+        let etc = literal("/dt/etc");
+        let managed = literal("/dt/lib/mono/2.0");
+        let name = literal("RetroDroid");
+        let version = literal("v2.0.50727");
+        self.mono_step("mono_set_dirs",&[lib,etc])?;
+        self.mono_step("mono_set_assemblies_path",&[managed])?;
+        let domain = self.mono_step("mono_jit_init_version",&[name,version])?;
+        let valid = |p:u32| p>=4096 && p<crate::mem::GUEST_SIZE as u32;
+        if !valid(domain) || self.mono_step("mono_get_root_domain",&[])? != domain ||
+            self.mono_step("mono_domain_get",&[])? != domain {
+            return Err("Mono root and active domain mismatch".into());
+        }
+        let corlib = self.mono_step("mono_get_corlib",&[])?;
+        let object = self.mono_step("mono_get_object_class",&[])?;
+        if !valid(corlib) || !valid(object) {return Err("missing corlib or Object".into());}
+        let ns = self.mono_step("mono_class_get_namespace",&[object])?;
+        let ty = self.mono_step("mono_class_get_name",&[object])?;
+        if !valid(ns) || !valid(ty) || self.emu.mem.cstr(ns)!="System" || self.emu.mem.cstr(ty)!="Object" {
+            return Err("unexpected Mono object metadata".into());
+        }
+        eprintln!("MONO verified root={domain:#x} corlib={corlib:#x} System.Object={object:#x}");
+        Ok(())
+    }
+
+    pub(crate) fn probe_managed(&mut self) -> Result<(),String> {
+        let ptr=|p:u32| if (4096..=crate::mem::GUEST_SIZE as u32-4).contains(&p) {
+            Ok(p)
+        } else {Err(format!("unexpected Mono pointer {p:#x}"))};
+        let domain=ptr(self.mono_step("mono_domain_get",&[])?)?;
+        let class=ptr(self.mono_step("mono_get_string_class",&[])?)?;
+        let integer=ptr(self.mono_step("mono_get_int32_class",&[])?)?;
+        let name=self.emu.hle.static_alloc(16,4);
+        self.emu.mem.write_cstr(name,b"get_Length");
+        let method=ptr(self.mono_step("mono_class_get_method_from_name",&[class,name,0])?)?;
+        let exc=self.emu.hle.static_alloc(4,4);
+        for input in ["A中🚀","","RetroDroid"] {
+            let data=self.emu.hle.static_alloc(input.len() as u32+1,4);
+            self.emu.mem.write_cstr(data,input.as_bytes());
+            let string=ptr(self.mono_step("mono_string_new",&[domain,data])?)?;
+            self.emu.mem.w32(exc,0);
+            let result=self.mono_step("mono_runtime_invoke",&[method,string,0,exc])?;
+            let exception=self.emu.mem.r32(exc);
+            if exception!=0 {return Err(format!("managed exception {exception:#x}"));}
+            let boxed=ptr(result)?;
+            if self.mono_step("mono_object_get_class",&[boxed])?!=integer {
+                return Err("length is not boxed Int32".into());
+            }
+            let value=ptr(self.mono_step("mono_object_unbox",&[boxed])?)?;
+            let n=self.emu.mem.r32(value);
+            if n!=input.encode_utf16().count() as u32 {return Err(format!("wrong managed length {n}"));}
+            eprintln!("MANAGED String.get_Length utf8={} utf16={n} exception=0",input.len());
+        }
+        Ok(())
+    }
+}

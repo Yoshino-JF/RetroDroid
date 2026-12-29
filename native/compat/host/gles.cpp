@@ -26,6 +26,7 @@ static unsigned artIndexLimit(GLuint buffer,uint32_t offset,uint32_t count,unsig
 static EGLDisplay displayForTest(){return eglGetCurrentDisplay();}
 #include "staged_gl.h"
 #include "StaticVertexBuffers.h"
+#include "GlesBackend.h"
 #include "../art_display.h"
 #include "../art_screen_quad.h"
 static thread_local art_display::Display layout;
@@ -121,6 +122,9 @@ extern "C" uint32_t art_gl_call(const uint8_t *name,size_t n,uint8_t *mem,const 
     if(!state || eglGetCurrentContext()!=current || !state->error.empty()) return 0;
     ++calls;
     std::string_view fn(reinterpret_cast<const char*>(name),n);
+#ifdef RD_GLES_STATS
+    rd::gles::Call measurement{fn};
+#endif
     if(fn=="glGenTextures" || fn=="glBindTexture")textureNames=true;
     if(fn=="glGenBuffers" || fn=="glBindBuffer")bufferNames=true;
     // A delayed pause may clean up the previous context before the new
@@ -258,5 +262,8 @@ extern "C" bool art_gl_end() {
     if(!ok || frames<=10 || frames%30==0 || (state->draws && !firstDraw)) __android_log_print(ANDROID_LOG_INFO,"ArtGLES",
         "batch=%u calls=%u draws=%u ok=%d %s",frames,calls,state->draws,ok,state->error.c_str());
     if (state->draws) firstDraw=true;
+#ifdef RD_GLES_STATS
+    rd::gles::end("batch");
+#endif
     return ok;
 }

@@ -37,6 +37,7 @@ try {
         $jitCfg=@()
         $jitLink=@()
         if($target -eq 'aarch64-linux-android'){
+            & ./native/rd/fast-imports.ps1 -Stage $src -Profile Portable
             $jitCfg=@('--cfg','art_jit','--cfg','art_loader','--cfg','rd_short_compare')
             $dyn='.tools/reference/dynarmic'
             node native/compat/arm64-cache.mjs $d
@@ -62,7 +63,9 @@ try {
                 "$PSScriptRoot/jni.cpp" $archive -luser32 -lws2_32 -luserenv -lbcrypt -lntdll -ldbghelp -lsynchronization -o "$d/art_smoke.dll"
         }else{
             $dest=(New-Item -Type Directory "$d/lib/arm64-v8a").FullName
-            & "$llvm/clang++.exe" "--target=${target}29" -std=c++20 -shared -fPIC -O2 '-Wl,-z,max-page-size=16384' `
+            $glesFlags=@()
+            if($env:RD_GLES_STATS -eq '1'){$glesFlags+='-DRD_GLES_STATS'}
+            & "$llvm/clang++.exe" "--target=${target}29" @glesFlags -std=c++20 -shared -fPIC -O2 '-Wl,-z,max-page-size=16384' `
                 '-Wl,--exclude-libs,ALL' '-Wl,--no-undefined' -static-libstdc++ -s "-I$d" "-I$PWD/native/preview" `
                 "$PSScriptRoot/jni.cpp" "$hostSrc/gles.cpp" "$hostSrc/audio.cpp" $archive @jitLink `
                 -llog -ldl -lm -landroid -laaudio -lEGL -lGLESv2 -o "$dest/libart_smoke.so"
@@ -93,7 +96,7 @@ try {
     foreach($header in 'GLES2','KHR'){
         Copy-Item "$llvm/../sysroot/usr/include/$header" $headers -Recurse
     }
-    foreach($test in 'AudioPacing','StaticVertexBuffers','DisplayPass','ScreenQuad'){
+    foreach($test in 'GlesBackend','AudioPacing','StaticVertexBuffers','DisplayPass','ScreenQuad'){
         & "$bin/clang++.exe" -std=c++20 -static "-I$hostSrc" "-I$headers" `
             "$PSScriptRoot/${test}Test.cpp" -o "$d/$test.exe"
         & "$d/$test.exe"
@@ -101,7 +104,7 @@ try {
     }
     $javaSources=(Get-ChildItem "$hostSrc/*.java","$PSScriptRoot/*Test.java").FullName
     javac --release 17 -classpath $androidJar -d "$work/desktop" @javaSources
-    foreach($test in 'LayoutTest','FramePacerTest','SurfacePausePairingTest'){
+    foreach($test in 'LayoutTest','FramePacerTest','SurfacePausePairingTest','HostStateTest','HostFilesTest'){
         java -cp "$work/desktop" "local.retrodroid.host.$test"
         Write-Output "PASS $test"
     }

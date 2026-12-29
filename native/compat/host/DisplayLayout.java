@@ -3,6 +3,9 @@ package local.retrodroid.host;
 // The guest keeps its original coordinate system. HUD hit tests use the
 // same centered rectangle as the orthographic projection on the GPU.
 public final class DisplayLayout {
+    public static int fitAxis(int available,int cross,int units,int crossUnits){
+        return Math.min(available,Math.round((float)cross*units/crossUnits));
+    }
     // Bound the EGL buffer, not the view or the guest coordinate system.
     public static int[] wideBuffer(int w,int h,int maxW,int maxH){
         if(w<=0 || h<=0 || maxW<=0 || maxH<=0)throw new IllegalArgumentException("Empty surface");

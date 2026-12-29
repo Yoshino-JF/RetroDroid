@@ -1,6 +1,7 @@
 // Run the pinned direct-CPU preparation in a disposable build tree.
 // No write access to the release generator, its workspace or the checkout.
 import fs from 'node:fs';
+import {stageStorage} from './storage-stage.mjs';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 const work=process.argv[2];
@@ -983,14 +984,7 @@ edit('loader.rs',(swap)=>{
             }
             let where_ = base.wrapping_add(r_off);`);
 });
-// Share only the generic snapshot/CRC code; the HUD import path remains in preview.
-fs.copyFileSync('native/compat/profile-base.rs',path.join(src,'profile.rs'));
-fs.appendFileSync(path.join(src,'profile.rs'),'#[cfg(any(compat_probe,compat_test))]\ninclude!("probe_saves.rs");\n');
-edit('profile.rs',(swap)=>{
-    swap('b"RDMC2105\\x01"','b"RDCOMPAT\\x01"');
-    swap('    let mut b = MAGIC.to_vec();',`    if files.len()>128 {return Err(io::Error::other("too many save files"));}
-    let mut b = MAGIC.to_vec();`);
-});
+stageStorage(src,'compat');
 edit('platform.rs',(swap)=>{
     swap('pub trait Platform {',`pub trait Platform {
     #[cfg(any(compat_probe,compat_test))]
@@ -2158,13 +2152,11 @@ for(const [from,to] of [['native/compat/direct.rs','direct.rs'],['native/compat/
     ['tests/native/compat/heap_write_cases.rs','heap_write_cases.rs'],
     ['tests/native/compat/heap_cases.rs','heap_cases.rs'],
     ['native/compat/bundle.rs','bundle.rs'],
-    ['native/compat/storage.rs','storage.rs'],
-    ['native/compat/probe_saves.rs','probe_saves.rs'],
-    ['native/compat/amz.rs','amz.rs'],
     ['native/compat/pcm.rs','pcm.rs'],
     ['native/compat/track.rs','hle/track.rs'],
     ['native/compat/activity.rs','activity.rs'],
     ['tests/native/compat/storage.rs','storage_cases.rs'],
+    ['native/compat/templates/game.rs','game_template.rs'],
     ['tests/native/compat/probe.rs','probe.rs'],
     ['tests/native/compat/field_window.rs','field_window.rs'],
     ['tests/native/compat/field_ranges.rs','field_ranges.rs'],
