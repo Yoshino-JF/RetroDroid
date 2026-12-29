@@ -4,6 +4,12 @@
 
 RetroDroid 是面向旧版 Android ARM32 游戏的兼容层实验项目。这里维护 CPU 转译桥、动态链接、JNI、存储、音频、图形和 Android 宿主组件。游戏专用启动器和发行版本由各自的项目维护。
 
+## 首个独立开发版
+
+[下载 v0.9.0-dev](https://github.com/Yoshino-JF/RetroDroid/releases/tag/v0.9.0-dev) · [版本记录](CHANGELOG.md) · [共享宿主](docs/shared-host.md) · [新游戏挂载模板](native/compat/templates/game.rs)
+
+本次预发行面向开发者，提供兼容层源码和合成回归测试。源码包不含游戏 APK、数据包、玩家存档、签名材料或预装工具链。测试游戏请使用对应适配工程和自行准备的资源。
+
 ## 独立构建
 
 仓库根目录的 [VERSION](VERSION) 标识开发版本。[rd.ps1](rd.ps1) 是统一入口。将依赖放在本仓库的 .tools 下，编译输出和回归日志保存在 out 下，两个目录均不入库。公共层可以独立运行合成回归，无需游戏工程、APK、存档或连接设备。
@@ -38,6 +44,13 @@ RetroDroid 是面向旧版 Android ARM32 游戏的兼容层实验项目。这里
 - [docs](docs/) 包含跨游戏适配记录。历史文档提到的 MC2 私有回放、游戏专用构建脚本和旧工作目录仅作开发记录。
 
 ## Windows 开发环境
+
+从发布页下载带版本号的源码压缩包并解压，或检出同一标签。以下命令在 PowerShell 中执行。
+
+```powershell
+git clone --branch v0.9.0-dev --depth 1 https://github.com/Yoshino-JF/RetroDroid.git
+Set-Location RetroDroid
+```
 
 使用 PowerShell 7.3+、Git、Node.js 24+、Python 3.12+、JDK 17+。版本和路径见 [toolchain.json](toolchain.json) 和 [env.ps1](env.ps1)。
 

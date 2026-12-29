@@ -37,7 +37,7 @@
 
 ### 用户资源目录复测（同日）
 
-用户提供的 `D:/DeepSeek/资源` 下两套 APK 和 ZIP 分别与现有 N2HP 1.0.5 和 MC2 1.0.5 样本 SHA-256 一致。NOVA 2 缓存为 GloftN2HP，未用于替换 EVO 的配套缓存。两套静态检查分别在 `out/inspect-9f0dde01fe97432aae089b0212af47e3` 和 `out/inspect-a7eded9b31344b2ea816047d2296f3ee`，MC2 只做静态检查。
+本地资源目录中的两套 APK 和 ZIP 分别与现有 N2HP 1.0.5 和 MC2 1.0.5 样本 SHA-256 一致。NOVA 2 缓存为 GloftN2HP，未用于替换 EVO 的配套缓存。两套静态检查分别在 `out/inspect-9f0dde01fe97432aae089b0212af47e3` 和 `out/inspect-a7eded9b31344b2ea816047d2296f3ee`，MC2 只做静态检查。
 
 第一次直接运行在 aapt 打开中文路径时失败，独立验证绝对路径退出 1，切入该目录后传 ASCII 文件名退出 0。通用检查和探测脚本现通过 [sdk-apk.ps1](../native/compat/sdk-apk.ps1) 在私有输出目录为 aapt 创建临时 ASCII 路径副本，调用结束后清理。中文文件名、故意抛错清理、ASCII 路径直读和四份源文件哈希复核通过。只读 ZIP 继续使用原路径。
 
