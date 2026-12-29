@@ -1,0 +1,12 @@
+{
+  "runtime": "096714007fd04f8b0a139bd515f7f99131eba8f9",
+  "dynarmic": "e6fc9c5d8e6bad0572fd916a734d144d5048258c",
+  "sdk": "android-37.0",
+  "buildTools": "37.0.0",
+  "ndk": "29.0.14206865",
+  "cmake": "3.31.6",
+  "rust": "1.100.1",
+  "targets": ["x86_64-pc-windows-gnu", "aarch64-linux-android", "wasm32-unknown-unknown"],
+  "llvmMingw": "llvm-mingw-20261215-ucrt-x86_64",
+  "boost": "boost_1_86_0"
+}

@@ -8,7 +8,7 @@ Push-Location $PSScriptRoot
 try {
 . .\env.ps1
 $null=New-Item -ItemType Directory -Force .tools/tmp,out
-$pin='e6fc9c5d8e6bad0572fd916a734d144d5048258c'
+$pin=$rdTools.dynarmic
 $src='.tools/reference/dynarmic'
 $hostbin="$pwd\.tools\llvm-mingw-20261215-ucrt-x86_64\bin"
 if($Setup){
@@ -30,11 +30,17 @@ if($Setup){
         if((Get-FileHash ".tools/downloads/$zip").Hash -ne '1bed88e40401b2cb7a1f76d4bab499e352fa4d0c5f31c0dbae64e24d34d7513b'){throw 'SHA256'}
         tar.exe -xf ".tools/downloads/$zip" -C .tools boost_1_86_0/boost; Test-Path .tools/boost_1_86_0/boost/version.hpp
     }
+    if(!(Test-Path .tools/reference/mc2-runtime)){
+        $ref='.tools/reference/mc2-runtime'
+        git init -q $ref
+        git -C $ref fetch --depth 1 https://github.com/aryanbaburajan/modern-combat-2.git $rdTools.runtime
+        git -C $ref checkout -q --detach FETCH_HEAD
+    }
     $Build=$true
 }
 if((git -C $src rev-parse HEAD) -ne $pin -or (git -C $src status --porcelain)){throw 'Unexpected Dynarmic source'}
 $runtime='.tools/reference/mc2-runtime'
-if((git -C $runtime rev-parse HEAD) -ne '096714007fd04f8b0a139bd515f7f99131eba8f9' -or (git -C $runtime status --porcelain -- engine)){throw 'Unexpected interpreter version'}
+if((git -C $runtime rev-parse HEAD) -ne $rdTools.runtime -or (git -C $runtime status --porcelain -- engine)){throw 'Unexpected interpreter version'}
 if($Build){
 # NDK first. Keep the Android compiler ahead of the host compiler.
 cmake -S .tools/reference/dynarmic -B out/dynarmic-arm64 -G Ninja "-DCMAKE_TOOLCHAIN_FILE=$env:ANDROID_NDK_HOME\build\cmake\android.toolchain.cmake" "-DBoost_INCLUDE_DIR=$pwd\.tools\boost_1_86_0" -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 -DCMAKE_BUILD_TYPE=Release -DDYNARMIC_FRONTENDS=A32 -DDYNARMIC_USE_BUNDLED_EXTERNALS=ON -DDYNARMIC_TESTS=OFF -DDYNARMIC_WARNINGS_AS_ERRORS=OFF -DDYNARMIC_ENABLE_NO_EXECUTE_SUPPORT=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON *> .tools/tmp/dyn-config.log
